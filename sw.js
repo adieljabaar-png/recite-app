@@ -1,5 +1,5 @@
 /* ============================================================
-   Quran Recitation Coach — Service Worker  v2.7.6
+   Quran Recitation Coach — Service Worker  v2.7.8
 
    What changed in 2.7.6 — JUZ FIRST-ROW FIX:
      • Cache version bumped so installed apps fetch the updated index.html:
@@ -61,7 +61,7 @@
 
 'use strict';
 
-const VERSION = '2.7.7';
+const VERSION = '2.7.8';
 
 const SHELL_CACHE   = `qc-shell-${VERSION}`;
 const TEXT_CACHE    = `qc-text-${VERSION}`;
@@ -206,7 +206,7 @@ self.addEventListener('message', event => {
     return;
   }
   if(data.type === 'HEARTBEAT'){
-    event.waitUntil(armAlarms());
+    event.waitUntil((async()=>{ await armAlarms(); try{ if(self.registration.sync) await self.registration.sync.register('qc-heartbeat'); }catch(_){} })());
     return;
   }
   if(data.type === 'CLEAR_CACHES'){
@@ -811,7 +811,7 @@ function armAlarms(){
 }
 
 self.addEventListener('periodicsync', event => {
-  if(event.tag === 'qc-prayer-check') event.waitUntil(armAlarms());
+  if(event.tag === 'qc-prayer-check' || event.tag === 'qc-heartbeat') event.waitUntil(armAlarms());
 });
 // Conventional Background Sync fallback, where supported.
 self.addEventListener('sync', event => {

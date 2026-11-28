@@ -3382,17 +3382,27 @@ async function initServiceWorker(){
   try{
     const reg = await navigator.serviceWorker.register('sw.js', { scope: './' });
     const readyReg = await navigator.serviceWorker.ready;
-    // Best-effort OS-managed periodic wake-up (supported mainly by Chromium PWAs).
-    try{
-      if(readyReg && readyReg.periodicSync && typeof readyReg.periodicSync.register === 'function'){
-        const permission = await (navigator.permissions && navigator.permissions.query ? navigator.permissions.query({name:'periodic-background-sync'}).catch(()=>null) : Promise.resolve(null));
-        if(!permission || permission.state === 'granted') await readyReg.periodicSync.register('qc-prayer-check', {minInterval: 24 * 60 * 60 * 1000});
-      }
-    }catch(e){ console.debug('[BG] periodic sync unavailable/denied:',e); }
+    // Layered best-effort scheduling. Registration is feature-detected and non-fatal.
+    await registerReciteBackgroundTasks(readyReg);
     // Start a low-cost page heartbeat while the page is allowed to execute.
     startBackgroundHeartbeat(readyReg);
     return readyReg;
   }catch(e){ console.warn('[SW] registration failed:', e); return null; }
+}
+async function registerReciteBackgroundTasks(reg){
+  if(!reg) return;
+  // Periodic Background Sync: Chromium Android/desktop support varies and
+  // the browser/OS retains full discretion over cadence and wake-up.
+  try{
+    if(reg.periodicSync && typeof reg.periodicSync.register === 'function'){
+      let state = 'unknown';
+      try{ if(navigator.permissions && navigator.permissions.query){ const q=await navigator.permissions.query({name:'periodic-background-sync'}); state=q.state; } }catch(_){ }
+      if(state !== 'denied') await reg.periodicSync.register('qc-prayer-check',{minInterval:24*60*60*1000});
+    }
+  }catch(e){ console.debug('[BG] periodic sync unavailable:',e); }
+  // One-shot Background Sync: schedule a retry on connectivity/visibility
+  // events, so a worker may run after the page is suspended or closed.
+  try{ if(reg.sync && typeof reg.sync.register === 'function') await reg.sync.register('qc-heartbeat'); }catch(e){ console.debug('[BG] one-shot sync unavailable:',e); }
 }
 let _bgHeartbeatTimer = null, _bgHeartbeatReg = null;
 function postBackgroundHeartbeat(){
@@ -3415,8 +3425,10 @@ function startBackgroundHeartbeat(reg){
 document.addEventListener('visibilitychange',()=>{
   if(_bgHeartbeatReg){ postBackgroundHeartbeat(); if(_bgHeartbeatTimer) clearTimeout(_bgHeartbeatTimer); startBackgroundHeartbeat(_bgHeartbeatReg); }
 });
-window.addEventListener('pageshow',()=>postBackgroundHeartbeat());
-window.addEventListener('online',()=>postBackgroundHeartbeat());
+window.addEventListener('pageshow',()=>{ postBackgroundHeartbeat(); if(_bgHeartbeatReg) registerReciteBackgroundTasks(_bgHeartbeatReg); });
+window.addEventListener('online',()=>{ postBackgroundHeartbeat(); if(_bgHeartbeatReg) registerReciteBackgroundTasks(_bgHeartbeatReg); });
+window.addEventListener('focus',()=>{ postBackgroundHeartbeat(); if(_bgHeartbeatReg) registerReciteBackgroundTasks(_bgHeartbeatReg); });
+window.addEventListener('appinstalled',()=>{ if(_bgHeartbeatReg) registerReciteBackgroundTasks(_bgHeartbeatReg); });
 const pageEl         = document.getElementById('pageEl');
 const feedbackEl     = document.getElementById('feedback');
 const barEl          = document.getElementById('bar');
