@@ -1,5 +1,10 @@
 /* ============================================================
-   Quran Recitation Coach — Service Worker  v2.7.5
+   Quran Recitation Coach — Service Worker  v2.7.6
+
+   What changed in 2.7.6 — JUZ FIRST-ROW FIX:
+     • Cache version bumped so installed apps fetch the updated index.html:
+       the whole first row of each Juz (2 to 30) is now inverted in landscape
+       as well as portrait, and is re-measured after rotation / resize.
 
    What changed in 2.7.5 — FLUID SCALING UPDATE:
      • Cache version bumped (VERSION now matches this header) so installed
@@ -56,7 +61,7 @@
 
 'use strict';
 
-const VERSION = '2.7.5';
+const VERSION = '2.7.6';
 
 const SHELL_CACHE   = `qc-shell-${VERSION}`;
 const TEXT_CACHE    = `qc-text-${VERSION}`;
