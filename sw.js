@@ -61,7 +61,7 @@
 
 'use strict';
 
-const VERSION = '2.7.6';
+const VERSION = '2.7.7';
 
 const SHELL_CACHE   = `qc-shell-${VERSION}`;
 const TEXT_CACHE    = `qc-text-${VERSION}`;
@@ -812,6 +812,10 @@ function armAlarms(){
 
 self.addEventListener('periodicsync', event => {
   if(event.tag === 'qc-prayer-check') event.waitUntil(armAlarms());
+});
+// Conventional Background Sync fallback, where supported.
+self.addEventListener('sync', event => {
+  if(event.tag === 'qc-prayer-check' || event.tag === 'qc-heartbeat') event.waitUntil(armAlarms());
 });
 /* A push wake-up is also a free chance to arm any nearby alarm. */
 self.addEventListener('push', event => { event.waitUntil(armAlarms()); });

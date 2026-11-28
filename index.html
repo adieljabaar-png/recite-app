@@ -3381,10 +3381,42 @@ async function initServiceWorker(){
   if(!okProto) return null;
   try{
     const reg = await navigator.serviceWorker.register('sw.js', { scope: './' });
-    await navigator.serviceWorker.ready;
-    return reg;
+    const readyReg = await navigator.serviceWorker.ready;
+    // Best-effort OS-managed periodic wake-up (supported mainly by Chromium PWAs).
+    try{
+      if(readyReg && readyReg.periodicSync && typeof readyReg.periodicSync.register === 'function'){
+        const permission = await (navigator.permissions && navigator.permissions.query ? navigator.permissions.query({name:'periodic-background-sync'}).catch(()=>null) : Promise.resolve(null));
+        if(!permission || permission.state === 'granted') await readyReg.periodicSync.register('qc-prayer-check', {minInterval: 24 * 60 * 60 * 1000});
+      }
+    }catch(e){ console.debug('[BG] periodic sync unavailable/denied:',e); }
+    // Start a low-cost page heartbeat while the page is allowed to execute.
+    startBackgroundHeartbeat(readyReg);
+    return readyReg;
   }catch(e){ console.warn('[SW] registration failed:', e); return null; }
 }
+let _bgHeartbeatTimer = null, _bgHeartbeatReg = null;
+function postBackgroundHeartbeat(){
+  try{
+    const r = _bgHeartbeatReg || (navigator.serviceWorker && navigator.serviceWorker.controller);
+    if(r && r.active && r.active.postMessage) r.active.postMessage({type:'HEARTBEAT', ts:Date.now(), visibility:document.visibilityState});
+    else if(navigator.serviceWorker && navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage({type:'HEARTBEAT', ts:Date.now(), visibility:document.visibilityState});
+  }catch(_){}
+}
+function startBackgroundHeartbeat(reg){
+  _bgHeartbeatReg = reg || _bgHeartbeatReg;
+  if(_bgHeartbeatTimer) clearTimeout(_bgHeartbeatTimer);
+  const tick = ()=>{
+    postBackgroundHeartbeat();
+    // Hidden cadence is deliberately modest; the OS may suspend this timer.
+    _bgHeartbeatTimer = setTimeout(tick, document.hidden ? 55000 : 25000);
+  };
+  tick();
+}
+document.addEventListener('visibilitychange',()=>{
+  if(_bgHeartbeatReg){ postBackgroundHeartbeat(); if(_bgHeartbeatTimer) clearTimeout(_bgHeartbeatTimer); startBackgroundHeartbeat(_bgHeartbeatReg); }
+});
+window.addEventListener('pageshow',()=>postBackgroundHeartbeat());
+window.addEventListener('online',()=>postBackgroundHeartbeat());
 const pageEl         = document.getElementById('pageEl');
 const feedbackEl     = document.getElementById('feedback');
 const barEl          = document.getElementById('bar');
