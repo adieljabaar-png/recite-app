@@ -1,5 +1,9 @@
 /* ============================================================
-   Quran Recitation Coach — Service Worker  v2.7.8
+   Quran Recitation Coach — Service Worker  v2.7.9
+
+   What changed in 2.7.9 — FOLLOW MODE UPDATE:
+     • Cache version bumped so installed apps fetch the updated index.html
+       (Follow-mode matching refinement, revised Info tab text).
 
    What changed in 2.7.6 — JUZ FIRST-ROW FIX:
      • Cache version bumped so installed apps fetch the updated index.html:
@@ -61,7 +65,7 @@
 
 'use strict';
 
-const VERSION = '2.7.8';
+const VERSION = '2.7.9';
 
 const SHELL_CACHE   = `qc-shell-${VERSION}`;
 const TEXT_CACHE    = `qc-text-${VERSION}`;
