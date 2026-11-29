@@ -6595,9 +6595,9 @@ function maybeExplainRules(w){
   addFeedback('🎵 <b>' + escapeHtml(w.raw.replace(TASHKEEL, '')) + '</b> — ' + escapeHtml(explanation), false, true);
 }
 
-function strict1MaddOk(prevW, deltaMs){
-  if (!prevW || !prevW.tjRules || !prevW.tjRules.madd) return true;
-  const need = maddRequiredMs(prevW.tjRules.madd);
+function strict1MaddOk(prevW, deltaMs, requiredOverride){
+  if (!prevW || !prevW.tjRules || !prevW.tjRules.madd || !Number.isFinite(deltaMs)) return true;
+  const need = Number.isFinite(requiredOverride) ? requiredOverride : maddRequiredMs(prevW.tjRules.madd);
   return deltaMs >= need;
 }
 
@@ -6694,7 +6694,7 @@ function checkLaamShamsiyyah(w){
   const onsetC = rmsAnalyser.onsetCentroid(seg.start, 60);
   const overallC = rmsAnalyser.meanCentroid(seg.start, seg.end);
   if (onsetC > 0 && onsetC < 1500 && overallC > onsetC * 1.6){
-    markStrict1Warning(w, 'silent-laam-shamsiyyah', 'possible solar-laam acoustic pattern; spectral heuristic (' + Math.round(onsetC) + ' Hz)');
+    markStrict1Warning(w, 'silent-laam-shamsiyyah', 'possible solar-laam acoustic cue (onset centroid ' + Math.round(onsetC) + ' Hz); listen to confirm');
     return false;
   }
   return true;
@@ -7173,7 +7173,7 @@ function checkHamzatWasl(w, idx, rawHeard){
     if (acoustic.spike) evidence.push('glottal attack spike in RMS');
     if (acoustic.gapMs !== null) evidence.push('boundary ' + Math.round(acoustic.gapMs) + ' ms');
     const msg = 'Hamzat al-Wasl sounded instead of silent join — ' + evidence.join(', ');
-    if (acoustic.spike) markStrict1Warning(w, 'hamzat-al-wasl', msg);
+    if (acoustic.spike) markStrict1Warning(w, 'hamzat-al-wasl', msg + ' — provisional acoustic evidence');
     else markStrict1Warning(w, 'hamzat-al-wasl', msg);
   } else if (acoustic.spike && acoustic.gapMs !== null && acoustic.gapMs >= 45 && acoustic.gapMs <= 380){
     markStrict1Warning(w, 'hamzat-al-wasl',
@@ -7227,9 +7227,12 @@ function runStrict1Checks(idx, heard, opts){
         : (T_mora !== null ? Math.round(T_mora * (MADD_MIN_HARAKAT[kind] || 1.7))
                             : (MADD_MIN_DELTA_MS[kind] || 0));
       const minSegMs = w.norm.length * (T_mora !== null ? T_mora : 100) * 0.6;
-      if (w.audio.durationMs >= minSegMs && vowelMs < required && !strict1MaddOk(w, vowelMs)){
+      /* Conservative acoustic-only red: require a sufficiently long, valid word segment.
+         Do not infer a Tajweed timing error from ASR word-to-word arrival latency. */
+      const segmentTrustworthy = w.audio.durationMs >= Math.max(80, minSegMs) &&
+        Number.isFinite(vowelMs) && vowelMs >= 0 && rmsAvailable && rmsAnalyser.hasSignal();
+      if (segmentTrustworthy && !strict1MaddOk(w, vowelMs, required)){
         const tag = 'madd-' + kind + (isEndOfAyah ? '-end' : '');
-        /* Red only when a usable word segment and vowel-run measurement exist. */
         markStrict1Error(w, tag, 'vowel-run ' + Math.round(vowelMs) + ' ms < ' + Math.round(required) + ' ms' +
           (T_mora !== null ? ' (T=' + Math.round(T_mora) + 'ms/mora)' : ''));
       }
@@ -7254,14 +7257,14 @@ function runStrict1Checks(idx, heard, opts){
       if (w.tjRules && w.tjRules.madd && STRICT_FEATURES.madd()){
         const required = maddRequiredMs(w.tjRules.madd);
         if (asrMs < required){
-          markStrict1Warning(w, 'madd-' + w.tjRules.madd + '-timing', 'ASR commit interval is not phoneme timing; provisional interval ' + Math.round(asrMs) + ' ms');
+          markStrict1Warning(w, 'madd-' + w.tjRules.madd + '-timing', 'ASR arrival interval is not reliable vowel timing (' + Math.round(asrMs) + ' ms vs ' + Math.round(required) + ' ms)');
         }
       }
       if (w.tjRules && w.tjRules.hasGhunnahContext && STRICT_FEATURES.ghunnah()){
         const gType = w.tjRules.ghunnahType || 'ghunnah';
         const required = ghunnahRequiredMs(gType);
         if (asrMs < required){
-          markStrict1Warning(w, 'ghunnah-length-' + gType, 'ASR commit interval is not nasal timing; provisional interval ' + Math.round(asrMs) + ' ms');
+          markStrict1Warning(w, 'ghunnah-length-' + gType, 'ASR arrival interval is not reliable nasal timing (' + Math.round(asrMs) + ' ms vs ' + Math.round(required) + ' ms)');
         }
       }
     }
@@ -8273,7 +8276,7 @@ async function gradeFull(tokens, startIdx){
             if(w && !w.el.classList.contains('error')){
               const tag = (c.rule === 'madd') ? 'madd-' + ((w.tjRules && w.tjRules.madd) || 'normal') + '-batch'
                                               : 'ghunnah-length-' + ((w.tjRules && w.tjRules.ghunnahType) || 'ghunnah') + '-batch';
-              markStrict1Warning(w, tag, 'aggregate batch timing is provisional (' + Math.round(voiceMs) + ' ms versus ' + Math.round(cumulative) + ' ms)');
+              markStrict1Warning(w, tag, 'batch aggregate timing is approximate (' + Math.round(voiceMs) + ' ms < ' + Math.round(cumulative) + ' ms cumulative)');
             }
             break;
           }
@@ -8301,6 +8304,8 @@ function noteAdvance(n){
 function updateAdaptiveParams(){
   const p = currentPaceWPS;
   if(p <= 0){ adaptiveSilenceMs = 10000; return; }
+  /* Pace-responsive end-of-recitation silence timeout. This changes only how
+     quickly idle listening is considered finished, not Tajweed thresholds. */
   if     (p < 0.6){ adaptiveSilenceMs = 12000; }
   else if(p < 1.2){ adaptiveSilenceMs = 11000; }
   else if(p < 2.0){ adaptiveSilenceMs = 10000; }
@@ -14443,6 +14448,14 @@ function showTextShareModal(text){
   -webkit-user-select: none;
   pointer-events: none;
 }
+
+/* Coach-only continuous Mushaf flow. Scoped to #screenCoach so the Play audio
+   screen and the shared reader/audio viewer renderers retain their original layout. */
+#screenCoach #pageEl .mushaf-inner{direction:rtl;text-align:justify;text-align-last:auto;line-height:2.25;}
+#screenCoach #pageEl .ayah:not(.bismillah-line){display:inline !important;padding:0 !important;margin:0 !important;border-radius:0 !important;background:transparent !important;box-shadow:none !important;opacity:1 !important;transition:none !important;}
+#screenCoach #pageEl .ayah:not(.bismillah-line) .ayah-num{display:inline-block;vertical-align:middle;margin:0 .16em;padding:.06em .38em;font-size:.36em;line-height:1.5;border-radius:999px;white-space:nowrap;}
+#screenCoach #pageEl .ayah:not(.bismillah-line) .w{transition:none;}
+#screenCoach #pageEl .ayah.bismillah-line{display:block !important;text-align:center;margin:0 0 .55em !important;}
 </style>
 <script>
 window.addEventListener('contextmenu', function(event) {
