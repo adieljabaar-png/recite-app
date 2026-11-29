@@ -14442,6 +14442,14 @@ function showTextShareModal(text){
   -webkit-user-select: none;
   pointer-events: none;
 }
+
+/* Coach-only continuous Mushaf flow. Scoped to #screenCoach so the Play audio
+   screen and the shared reader/audio viewer renderers retain their original layout. */
+#screenCoach #pageEl .mushaf-inner{direction:rtl;text-align:justify;text-align-last:auto;line-height:2.25;}
+#screenCoach #pageEl .ayah:not(.bismillah-line){display:inline !important;padding:0 !important;margin:0 !important;border-radius:0 !important;background:transparent !important;box-shadow:none !important;opacity:1 !important;transition:none !important;}
+#screenCoach #pageEl .ayah:not(.bismillah-line) .ayah-num{display:inline-block;vertical-align:middle;margin:0 .16em;padding:.06em .38em;font-size:.36em;line-height:1.5;border-radius:999px;white-space:nowrap;}
+#screenCoach #pageEl .ayah:not(.bismillah-line) .w{transition:none;}
+#screenCoach #pageEl .ayah.bismillah-line{display:block !important;text-align:center;margin:0 0 .55em !important;}
 </style>
 <script>
 window.addEventListener('contextmenu', function(event) {
