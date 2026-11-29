@@ -1,7 +1,8 @@
 /* ============================================================
-   Quran Recitation Coach — Service Worker  v2.7.9
+   Quran Recitation Coach — Service Worker  v2.8.0
 
-   What changed in 2.7.9 — FOLLOW MODE UPDATE:
+
+   What changed in 2.8.0 — FOLLOW MODE UPDATE:
      • Cache version bumped so installed apps fetch the updated index.html
        (Follow-mode matching refinement, revised Info tab text).
 
