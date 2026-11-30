@@ -12556,8 +12556,18 @@ function loadPrayerSettings(){
     if(d.sound === 'athaan' || d.sound === 'beep' || d.sound === 'mute') prayerState.sound = d.sound;
   }catch(e){}
 }
+async function syncPrayerNotificationSettings(){
+  try{
+    if(!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    const reg=await navigator.serviceWorker.getRegistration(); if(!reg) return;
+    const sub=await reg.pushManager.getSubscription(); if(!sub) return;
+    const payload={subscription:sub.toJSON(), prayerSettings:{city:prayerState.city,lat:prayerState.lat,lng:prayerState.lng,method:prayerState.method,asr:prayerState.asr,offsets:prayerState.offsets,alarms:prayerState.alarms,sound:prayerState.sound},timezone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'};
+    await fetch('/api/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  }catch(e){console.debug('[Prayer Push] settings sync deferred',e);}
+}
 function savePrayerSettings(){
   try{ localStorage.setItem(PS_KEY, JSON.stringify({ city: prayerState.city, lat: prayerState.lat, lng: prayerState.lng, method: prayerState.method, asr: prayerState.asr, offsets: prayerState.offsets, alarms: prayerState.alarms, sound: prayerState.sound })); }catch(e){}
+  syncPrayerNotificationSettings();
 }
 function computePrayerTimes(dateObj, lat, lng, methodKey, asrSchool){
   const D2R = Math.PI/180, R2D = 180/Math.PI;
@@ -13359,9 +13369,9 @@ async function enableNotifications(){
     }
     if(!sub){ sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey }); }
     step = 'server (/api/subscribe)';
-    const res = await fetch('/api/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub) });
+    const res = await fetch('/api/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({subscription:sub.toJSON(), prayerSettings:{city:prayerState.city,lat:prayerState.lat,lng:prayerState.lng,method:prayerState.method,asr:prayerState.asr,offsets:prayerState.offsets,alarms:prayerState.alarms,sound:prayerState.sound}, timezone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}) });
     if(!res.ok) throw new Error('HTTP ' + res.status);
-    showToast('✅ Notifications enabled.');
+    showToast('✅ Notifications enabled and prayer settings synchronised.');
   }catch(err){ console.warn('[Push] failed at "' + step + '":', err); showToast('⚠️ Could not enable notifications (' + step + ': ' + ((err && err.message) || err) + ').', 6000); }
 }
 hijriCard.addEventListener('click', () => openCalendarModal());
