@@ -1096,13 +1096,10 @@ body.viewer-read-mode .qv-slot .mushaf.mushaf-book .mushaf-book-content .ayah.ju
    in the same text row instead of leaving an empty block/row behind. */
 display:inline !important;position:relative;background:transparent !important;color:inherit !important;
 padding:0;margin:0;box-shadow:none !important;opacity:1 !important;
-}/* Actual first-visual-line wrapper: contrast follows the active theme. *//* FIX: the wrapper created by applyJuzFirstVisualLines() is a plain <span class="juz-first-row">
-   (it is NOT an .ayah), so the old ".ayah.juz-first-row" selectors never matched. */
-body.page-light .qv-slot .juz-first-row{color:#fff !important;background:#000 !important;}
-body.page-dark  .qv-slot .juz-first-row{color:#000 !important;background:#fff !important;}
-body.page-light .qv-slot .juz-first-row *{color:#fff !important;background:transparent !important;border-color:#fff !important;}
-body.page-dark  .qv-slot .juz-first-row *{color:#000 !important;background:transparent !important;border-color:#000 !important;}
-.juz-first-row{-webkit-box-decoration-break:clone;box-decoration-break:clone;}
+}/* Juz start: one band laid over the whole first row inverts everything under it. */
+.juz-row-band{display:none;}
+.qv-slot .juz-band-host{position:relative;}
+.qv-slot .juz-row-band{display:block;position:absolute;left:0;right:0;margin:0;padding:0;background:#fff;mix-blend-mode:difference;pointer-events:none;z-index:4;}
 body.viewer-read-mode .qv-slot .mushaf.mushaf-book .mushaf-book-content .ayah.juz-start::before{content:none !important;}
 body.viewer-read-mode .qv-slot .mushaf.mushaf-book .mushaf-book-content .ayah.juz-start .mushaf-ayah-mark{border-color:currentColor !important;}/* The non-Mushaf reading/index view uses block ayah rows too. */
 .qv-slot .ayah.juz-start{background:transparent !important;color:inherit !important;padding:0;margin:0;}
@@ -11509,97 +11506,93 @@ function scheduleRukuReplace(){
 }
 window.addEventListener('resize', scheduleRukuReplace);
 window.addEventListener('orientationchange', scheduleRukuReplace);
-/* Wrap only the first rendered line of each Juz-start ayah. The old ::first-line
-   rule did not work because these ayah elements are inline. */
-/* Walk one host element (an .ayah) from its first child onward and wrap every
-   piece that sits on the SAME visual row as the first measured piece.
-   st = {cy, h, stop}: cy = centre line of the row, h = glyph height, stop = row ended. */
-function juzWrapRowIn(host, st){
-  if(!host || st.stop) return;
-  const range=document.createRange(), textNodes=[];
-  /* Fast recursive collector: measure word-sized ranges, not every glyph. */
-  function collect(node){
-    if(!node || st.stop) return;
-    if(node.nodeType===3){ if(node.textContent && node.textContent.trim()) textNodes.push(node); return; }
-    if(node.nodeType!==1) return;
-    if(node.classList && (node.classList.contains('translation') || node.classList.contains('juz-first-row'))) return;
-    for(let child=node.firstChild; child; child=child.nextSibling) collect(child);
-  }
-  collect(host);
-  const segments=[];
-  for(const node of textNodes){
-    if(st.stop || !node.parentNode) break;
-    const value=node.textContent||''; let segmentEnd=0;
-    /* Keep punctuation/ayah markers with their adjacent word; spaces remain in
-       the wrapped segment. The regex is Unicode-aware and avoids glyph-by-glyph
-       Range calls, which are expensive on narrow/rotated phone layouts. */
-    const tokens=[...value.matchAll(/\S+/gu)];
-    for(const token of tokens){
-      const a=token.index, b=a+token[0].length;
-      range.setStart(node,a); range.setEnd(node,b);
-      const rects=range.getClientRects(); if(!rects.length){segmentEnd=b;continue;}
-      let rect=null; for(const r of rects){if(r.width && r.height){rect=r;break;}}
-      if(!rect){segmentEnd=b;continue;}
-      const cy=(rect.top+rect.bottom)/2;
-      if(st.cy===null){st.cy=cy;st.h=rect.height;st.top=rect.top;st.bottom=rect.bottom;}
-      const tolerance=Math.max(st.h*0.62,rect.height*0.42,7);
-      if(Math.abs(cy-st.cy)>tolerance){st.stop=true;break;}
-      segmentEnd=b;
+/* Invert the whole first row of each Juz-start ayah. One band is laid over the row
+   (see .juz-row-band), so the Quran text itself is never wrapped or changed. */
+const JUZ_SKIP = '.translation,.mushaf-book-header,.mushaf-ruku-mark,.juz-row-band';
+const JUZ_MARKS = '.mushaf-ayah-mark,.ayah-num,.mushaf-sajdah-mark';
+/* Position of every word in one ayah, in screen pixels. */
+function juzWordRects(ayah, out, isStart){
+  const walker = document.createTreeWalker(ayah, NodeFilter.SHOW_TEXT), range = document.createRange();
+  let node;
+  while((node = walker.nextNode())){
+    const parent = node.parentElement;
+    if(!parent || parent.closest(JUZ_SKIP)) continue;
+    for(const m of node.textContent.matchAll(/\S+/gu)){
+      range.setStart(node, m.index); range.setEnd(node, m.index + m[0].length);
+      const r = Array.from(range.getClientRects()).find(x => x.width && x.height);
+      if(r) out.push({ cy:(r.top + r.bottom) / 2, parent, own:isStart, mark:!!parent.closest(JUZ_MARKS) });
     }
-    if(segmentEnd>0) segments.push({node,end:segmentEnd});
-    if(st.stop) break;
-  }
-  for(const seg of segments){
-    const n=seg.node; if(!n.parentNode) continue;
-    if(seg.end<n.textContent.length) n.splitText(seg.end);
-    const selected=n, wrap=document.createElement('span'); wrap.className='juz-first-row';
-    selected.parentNode.insertBefore(wrap,selected); wrap.appendChild(selected);
   }
 }
-/* Invert the WHOLE first visual row of each Juz-start ayah. The row is measured from the
-   Juz-start ayah's first letter and, if that ayah ends before the row does (wider
-   landscape rows), it continues into the following ayah(s) until the row really ends. */
+/* The Juz-start ayah plus its neighbours: enough to cover its first row and the rows around it. */
+function juzNearbyAyahs(el){
+  const list = [el];
+  let p = el.previousElementSibling, n = el.nextElementSibling;
+  for(let i = 0; i < 20 && p; i++, p = p.previousElementSibling){ if(p.classList.contains('ayah')) list.push(p); }
+  for(let i = 0; i < 20 && n; i++, n = n.nextElementSibling){ if(n.classList.contains('ayah')) list.push(n); }
+  return list;
+}
+function placeJuzRowBand(el){
+  const host = el.closest('.mushaf-book-content') || el.closest('.mushaf-inner');
+  if(!host) return null;
+  const hostRect = host.getBoundingClientRect();
+  if(!hostRect.width || !host.offsetWidth) return null;           /* hidden: measured again later */
+  const words = [], nearby = juzNearbyAyahs(el);
+  nearby.forEach(a => juzWordRects(a, words, a === el));
+  const first = words.find(w => w.own && !w.mark) || words.find(w => w.own);
+  if(!first) return null;
+  const zoom = hostRect.width / host.offsetWidth;                  /* reader zoom */
+  const style = getComputedStyle(first.parent);
+  const line = (parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6) * zoom;
+  let above = -Infinity, below = Infinity;                         /* centres of the neighbouring rows */
+  words.forEach(w => {
+    if(Math.abs(w.cy - first.cy) < line * 0.45) return;            /* same row */
+    if(w.cy < first.cy) above = Math.max(above, w.cy); else below = Math.min(below, w.cy);
+  });
+  let top = Math.max(first.cy - line / 2, (above + first.cy) / 2);
+  let bottom = Math.min(first.cy + line / 2, (below + first.cy) / 2);
+  nearby.forEach(a => a.querySelectorAll('.translation').forEach(t => {
+    const r = t.getBoundingClientRect();
+    if(!r.height) return;
+    if(r.top > first.cy) bottom = Math.min(bottom, r.top);
+    if(r.bottom < first.cy) top = Math.max(top, r.bottom);
+  }));
+  host.classList.add('juz-band-host');
+  let band = el._juzBand;
+  if(!band || band.parentNode !== host){
+    if(band) band.remove();
+    band = document.createElement('div');
+    band.className = 'juz-row-band';
+    band.setAttribute('aria-hidden', 'true');
+    el._juzBand = band;
+    host.appendChild(band);
+  }
+  const y = ((top - hostRect.top) / zoom - host.clientTop + host.scrollTop).toFixed(2) + 'px';
+  const h = ((bottom - top) / zoom).toFixed(2) + 'px';
+  if(band.style.top !== y) band.style.top = y;
+  if(band.style.height !== h) band.style.height = h;
+  return band;
+}
 function applyJuzFirstVisualLines(root){
   if(!root) return;
-  if(!window.__juzRowRO && window.ResizeObserver){
-    try{
-      let lastW = root.clientWidth;
-      window.__juzRowRO = new ResizeObserver(() => {
-        const w = root.clientWidth;
-        if(Math.abs(w - lastW) > 1){ lastW = w; reflowJuzFirstRows(40); }
-      });
-      window.__juzRowRO.observe(root);
-    }catch(e){}
-  }
-  root.querySelectorAll('.ayah.juz-start:not([data-juz-row-done="1"])').forEach(el => {
-    const st = { cy: null, h: 0, stop: false };
-    let cur = el, guard = 0;
-    while(cur && !st.stop && guard++ < 12){
-      juzWrapRowIn(cur, st);
-      if(st.stop) break;
-      const next = cur.nextElementSibling;
-      if(!next || !next.classList || !next.classList.contains('ayah') || next.classList.contains('juz-start')) break;
-      cur = next;
+  if(!window.__juzRowRO && window.ResizeObserver) window.__juzRowRO = new ResizeObserver(() => scheduleJuzFirstVisualLines());
+  const keep = new Set();
+  root.querySelectorAll('.ayah.juz-start').forEach(el => {
+    const band = placeJuzRowBand(el);
+    if(band) keep.add(band);
+    const host = el.closest('.mushaf-book-content') || el.closest('.mushaf-inner');
+    if(host && window.__juzRowRO && !host.dataset.juzWatched){    /* once only: recalculates when the layout changes size */
+      host.dataset.juzWatched = '1';
+      window.__juzRowRO.observe(host);
     }
-    if(st.cy !== null) el.dataset.juzRowDone = '1';   /* nothing measured (hidden view) = try again later */
   });
+  root.querySelectorAll('.juz-row-band').forEach(b => { if(!keep.has(b)) b.remove(); });
 }
-let juzReflowPending = false, juzReflowTimer = 0;
-/* Un-invert now, then re-measure once the new width has really been laid out
-   (resize / rotation fire before the browser has finished re-flowing the page). */
+/* Recalculate after the browser has had time to re-flow the page. */
+let juzReflowTimer = 0;
 function reflowJuzFirstRows(delay){
-  juzReflowPending = true;
-  resetJuzFirstRows();
   clearTimeout(juzReflowTimer);
-  juzReflowTimer = setTimeout(() => {
-    juzReflowPending = false;
-    requestAnimationFrame(() => requestAnimationFrame(scheduleJuzFirstVisualLines));
-  }, delay == null ? 40 : delay);
-}
-/* Remove the wrappers again (used on resize / after fonts load) so the first row is re-measured. */
-function resetJuzFirstRows(){
-  document.querySelectorAll('.juz-first-row').forEach(w=>{const p=w.parentNode;if(p){while(w.firstChild)p.insertBefore(w.firstChild,w);w.remove();p.normalize();}});
-  document.querySelectorAll('.ayah.juz-start').forEach(e=>delete e.dataset.juzRowDone);
+  juzReflowTimer = setTimeout(scheduleJuzFirstVisualLines, delay == null ? 40 : delay);
 }
 /* Shrink the Bismillah (if needed) so it always fits inside the Surah rectangle on one line. */
 function fitBismillahInHeaders(){
@@ -11625,13 +11618,19 @@ window.addEventListener('orientationchange',()=>{ setTimeout(fitBismillahInHeade
 let juzLineFrame=0;
 function scheduleJuzFirstVisualLines(){
   if(juzLineFrame) cancelAnimationFrame(juzLineFrame);
-  juzLineFrame=requestAnimationFrame(()=>{juzLineFrame=0;if(juzReflowPending)return;const slot=document.querySelector('.qv-slot');if(slot)applyJuzFirstVisualLines(slot);});
+  juzLineFrame=requestAnimationFrame(()=>{juzLineFrame=0;const slot=document.querySelector('.qv-slot');if(slot)applyJuzFirstVisualLines(slot);});
 }
 if(!window.__juzLineObserver){
   window.__juzLineObserver=new MutationObserver(scheduleJuzFirstVisualLines);
-  window.__juzLineObserver.observe(document.documentElement,{childList:true,subtree:true});
-  window.addEventListener('resize',()=>{ reflowJuzFirstRows(150); });
-  window.addEventListener('orientationchange',()=>{ [200,500,1000].forEach(d=>setTimeout(()=>reflowJuzFirstRows(60),d)); });
+  window.__juzLineObserver.observe(document.documentElement,{childList:true,characterData:true,subtree:true});
+  window.addEventListener('resize',()=>{ scheduleJuzFirstVisualLines(); reflowJuzFirstRows(150); });
+  window.addEventListener('orientationchange',()=>{ [200,500,1000].forEach(d=>setTimeout(scheduleJuzFirstVisualLines,d)); });
+  document.addEventListener('transitionend',scheduleJuzFirstVisualLines,true);
+  document.addEventListener('animationend',scheduleJuzFirstVisualLines,true);
+  if(document.fonts){
+    if(document.fonts.addEventListener) document.fonts.addEventListener('loadingdone',scheduleJuzFirstVisualLines);
+    if(document.fonts.ready) document.fonts.ready.then(scheduleJuzFirstVisualLines).catch(()=>{});
+  }
   document.addEventListener('DOMContentLoaded',scheduleJuzFirstVisualLines);
 }
 function renderReaderPage(pageNumber, token){
@@ -12735,7 +12734,12 @@ document.addEventListener('keydown', stopPrayerAlarm, true);
 
 function requestNotificationPermission(){
   if(!('Notification' in window)) return;
-  if(Notification.permission === 'default'){ try{ Notification.requestPermission(); }catch(e){} }
+  if(Notification.permission === 'default'){
+    try{
+      const asked = Notification.requestPermission();
+      if(asked && asked.then) asked.then(r => { if(r === 'granted' && pushSupported()) registerForPush().catch(e => console.debug('[Push] registration deferred', e)); });
+    }catch(e){}
+  }
 }
 function startPrayerAlarmScheduler(){ if(prayerAlarmTimer) return; prayerAlarmTimer = setInterval(checkPrayerAlarms, 15000); checkPrayerAlarms(); }
 function checkPrayerAlarms(){
@@ -12984,7 +12988,7 @@ async function openPrayerScreen(){
   showScreen('prayer');
   if(prayerState.lat === null){
     const ok = await useMyLocation();
-    if(!ok && prayerState.lat === null){ setPrayerLocation('Makkah, SA', 21.4225, 39.8262, true); showToast('📍 Showing Makkah times — tap ⚙️ to set your own location.', 4600); }
+    if(!ok && prayerState.lat === null){ showToast('📍 Tap ⚙️ to use your location or search a city and receive prayer reminders.', 4600); }
   }
   renderPrayerScreen(); startPrayerClock();
 }
@@ -13002,7 +13006,6 @@ function initPrayerTimes(){
   loadPrayerSettings();
   if(prayerState.lat !== null && prayerState.lng !== null) recomputePrayerTimes();
   renderPrayerScreen(); startPrayerClock(); startPrayerAlarmScheduler();
-  if(prayerState.sound !== 'mute' && Object.values(prayerState.alarms).some(Boolean)) requestNotificationPermission();
 }
 initPrayerTimes();
 
@@ -13349,17 +13352,23 @@ function urlBase64ToUint8Array(base64String){
   for(let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
   return out;
 }
-async function enableNotifications(){
-  if(!('serviceWorker' in navigator) || !('PushManager' in window)){ showToast('⚠️ Notifications are not supported in this browser.'); return; }
-  if(IS_IOS && !IS_STANDALONE){ showToast('📲 To enable notifications on iPhone, first add this app to your Home Screen from the Share menu.', 5200); return; }
+const NOTIFY_SNOOZE_KEY = 'qc.notify.snoozeUntil';
+const NOTIFY_SNOOZE_DAYS = 7;
+function pushSupported(){ return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window); }
+function snoozeNotifyPrompt(){ try{ localStorage.setItem(NOTIFY_SNOOZE_KEY, String(Date.now() + NOTIFY_SNOOZE_DAYS * 86400000)); }catch(e){} }
+function notifyPromptSnoozed(){ try{ return Number(localStorage.getItem(NOTIFY_SNOOZE_KEY)) > Date.now(); }catch(e){ return false; } }
+/* Subscribe this device (permission must already be granted) and save it on the server. */
+let pushRegisterJob = null;
+function registerForPush(){
+  if(!pushRegisterJob) pushRegisterJob = doRegisterForPush().finally(() => { pushRegisterJob = null; });
+  return pushRegisterJob;
+}
+async function doRegisterForPush(){
   let step = 'service worker';
   try{
     let reg = await navigator.serviceWorker.getRegistration();
     if(!reg) reg = await navigator.serviceWorker.register('sw.js', { scope: './' });
     reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('service worker not ready — is sw.js deployed next to index.html?')), 8000))]);
-    step = 'permission';
-    const permission = await Notification.requestPermission();
-    if(permission !== 'granted'){ showToast('Notifications were not allowed.'); return; }
     step = 'push subscription';
     const appKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
     let sub = await reg.pushManager.getSubscription();
@@ -13371,9 +13380,76 @@ async function enableNotifications(){
     step = 'server (/api/subscribe)';
     const res = await fetch('/api/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({subscription:sub.toJSON(), prayerSettings:{city:prayerState.city,lat:prayerState.lat,lng:prayerState.lng,method:prayerState.method,asr:prayerState.asr,offsets:prayerState.offsets,alarms:prayerState.alarms,sound:prayerState.sound}, timezone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'}) });
     if(!res.ok) throw new Error('HTTP ' + res.status);
-    showToast('✅ Notifications enabled and prayer settings synchronised.');
-  }catch(err){ console.warn('[Push] failed at "' + step + '":', err); showToast('⚠️ Could not enable notifications (' + step + ': ' + ((err && err.message) || err) + ').', 6000); }
+    return await res.json().catch(() => ({}));
+  }catch(err){
+    const failure = new Error((err && err.message) || String(err));
+    failure.pushStep = step;
+    throw failure;
+  }
 }
+/* Small pop-up in the app's own style. buttons: [label, class, action] */
+function showNotifyPopup(id, title, text, buttons, onDismiss){
+  if(document.getElementById(id)) return;
+  const bg = document.createElement('div'); bg.className = 'modal-bg'; bg.id = id;
+  bg.innerHTML = '<div class="modal" role="dialog" aria-modal="true"><div class="grabber"></div><h2></h2><p></p><div style="display:flex;flex-direction:column;gap:8px"></div></div>';
+  bg.querySelector('h2').textContent = title;
+  bg.querySelector('p').textContent = text;
+  const actions = bg.querySelector('.modal > div:last-child');
+  buttons.forEach(([label, cls, action]) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = label;
+    b.addEventListener('click', () => { bg.remove(); if(action) action(); });
+    actions.appendChild(b);
+  });
+  bg.addEventListener('click', e => { if(e.target === bg){ bg.remove(); if(onDismiss) onDismiss(); } });
+  document.body.appendChild(bg);
+}
+function showNotifyAskPrompt(){
+  showNotifyPopup('notifyAskBg', 'Enable prayer notifications?', 'Allow notifications to receive prayer reminders and app messages.',
+    [['Enable', 'primary', () => enableNotifications()], ['Not now', 'ghost', snoozeNotifyPrompt]], snoozeNotifyPrompt);
+}
+function showNotifyBlockedNote(){
+  showNotifyPopup('notifyBlockedBg', 'Notifications are blocked', 'To allow them, open the site settings for this app in your browser, set Notifications to Allow, then reopen the app.',
+    [['OK', 'primary', snoozeNotifyPrompt]], snoozeNotifyPrompt);
+}
+function showSetLocationPrompt(){
+  showNotifyPopup('notifyLocationBg', 'Set your location to receive prayer reminders', 'Notifications are on. Prayer times are calculated from your location or city.',
+    [['Use my location', 'primary', () => useMyLocation()], ['Search city', 'ghost', () => openPrayerSettings('location')], ['Not now', 'ghost', null]]);
+}
+async function enableNotifications(){
+  if(IS_IOS && !IS_STANDALONE){ showToast('📲 To enable notifications on iPhone, first add this app to your Home Screen from the Share menu.', 5200); return; }
+  if(!pushSupported()){ showToast('⚠️ Notifications are not supported in this browser.'); return; }
+  try{
+    const permission = await Notification.requestPermission();   /* asked first, while still part of the tap */
+    if(permission === 'denied'){ showNotifyBlockedNote(); return; }
+    if(permission !== 'granted'){ snoozeNotifyPrompt(); showToast('Notifications were not allowed.'); return; }
+    const result = await registerForPush();
+    if(prayerState.lat === null || prayerState.lng === null){ showToast('✅ Notifications enabled.'); showSetLocationPrompt(); }
+    else if(result.prayerReminders === false){ showToast('⚠️ Notifications enabled, but prayer reminders were not set up (' + escapeHtml(String(result.reason || 'unknown reason')) + ').', 6000); }
+    else showToast('✅ Notifications enabled and prayer settings synchronised.');
+  }catch(err){
+    const step = (err && err.pushStep) || 'permission';
+    console.warn('[Push] failed at "' + step + '":', err);
+    showToast('⚠️ Could not enable notifications (' + step + ': ' + ((err && err.message) || err) + ').', 6000);
+  }
+}
+/* When the app opens: reconnect quietly if already allowed, otherwise ask (at most once every few days). */
+function reconnectPushQuietly(){
+  if(pushSupported() && Notification.permission === 'granted') registerForPush().catch(e => console.debug('[Push] reconnect deferred', e));
+}
+function initNotificationsOnOpen(){
+  if(!pushSupported() || (IS_IOS && !IS_STANDALONE) || !window.isSecureContext) return;
+  if(Notification.permission === 'granted'){ reconnectPushQuietly(); return; }
+  /* Wait for a quiet Home screen so the pop-up never covers reading or another pop-up. */
+  const timer = setInterval(() => {
+    if(notifyPromptSnoozed()){ clearInterval(timer); return; }
+    if(Notification.permission === 'granted'){ clearInterval(timer); reconnectPushQuietly(); return; }
+    if(document.visibilityState !== 'visible' || currentScreenName !== 'home' || viewerOpen || document.querySelector('.modal-bg')) return;
+    clearInterval(timer);
+    if(Notification.permission === 'denied') showNotifyBlockedNote(); else showNotifyAskPrompt();
+  }, 1500);
+}
+window.addEventListener('load', () => setTimeout(initNotificationsOnOpen, 2500));
+window.addEventListener('online', reconnectPushQuietly);
 hijriCard.addEventListener('click', () => openCalendarModal());
 micButton.addEventListener('click', async () => {
   if(wantMic){ stopReciting(); return; }
