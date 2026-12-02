@@ -38,7 +38,7 @@ export default async function handler(req,res){
     // Claim before send to prevent overlapping cron invocations from double-sending.
     const claim=await kv.set(dedupe,'sending',{nx:true,ex:DEDUPE_SECONDS});if(!claim)continue;
     try{
-     await webpush.sendNotification(u.subscription,JSON.stringify({title:`It's time for ${LABELS[prayer]}`,body:`${LABELS[prayer]} prayer time has arrived. May Allah accept your prayer.`,url:'/',tag:`${keyDate}-${prayer}`,prayer,sound:s.sound||'beep'}));
+     await webpush.sendNotification(u.subscription,JSON.stringify({title:`It's time for ${LABELS[prayer]}`,body:`${LABELS[prayer]} prayer time has arrived.`,url:'/',tag:`${keyDate}-${prayer}`,prayer,sound:s.sound||'beep'}));
      await kv.set(dedupe,'sent',{ex:DEDUPE_SECONDS});sent.push({prayer,date:keyDate});
     }catch(e){await kv.del(dedupe);const code=e?.statusCode;if(code===404||code===410){await deleteUser(endpoint);skipped.push('expired subscription removed');}else errors.push({endpoint:'redacted',prayer,error:String(e?.message||e)});}
    }
