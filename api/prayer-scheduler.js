@@ -43,8 +43,7 @@ export default async function handler(req,res){
         body:`${LABELS[prayer]} prayer time has arrived.`,
         url:'/',
         tag:`${keyDate}-${prayer}`,
-        prayer,
-        sound: 'default' // 👈 Forces iOS to play the standard system ding
+        prayer
      }));
      await kv.set(dedupe,'sent',{ex:DEDUPE_SECONDS});sent.push({prayer,date:keyDate});
     }catch(e){await kv.del(dedupe);const code=e?.statusCode;if(code===404||code===410){await deleteUser(endpoint);skipped.push('expired subscription removed');}else errors.push({endpoint:'redacted',prayer,error:String(e?.message||e)});}
