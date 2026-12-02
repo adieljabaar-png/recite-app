@@ -18,19 +18,9 @@ self.addEventListener('push',event=>{
  const title=String(data.title||'Recite Prayer Reminder').slice(0,120);
  const body=String(data.body||'Prayer time has arrived.').slice(0,300);
  const opts={body,icon:'/icons/icon-192.png',badge:'/icons/icon-192.png',tag:String(data.tag||('prayer-'+Date.now())).slice(0,120),renotify:false,data:{url:safeUrl(data.url),prayer:data.prayer||null}};
- 
- // 🔔 PLAY DOORBELL CHIME (Works on Android & Desktop)
- try {
-   // Reliable Google doorbell sound URL
-   const chimeAudio = new Audio('https://actions.google.com/sounds/v1/alarms/doorbell_chime.ogg');
-   
-   // Play the audio
-   chimeAudio.play().catch(err => console.warn('[SW] Chime playback blocked by browser:', err));
- } catch (error) {
-   console.error('[SW] Audio initialization failed:', error);
- }
 
- // Show the notification
+ // Let the device/browser use its normal notification sound, where supported.
+ // Service workers cannot play page audio, and Web Notifications has no sound option.
  event.waitUntil(self.registration.showNotification(title,opts));
 });
 
