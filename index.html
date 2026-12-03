@@ -4166,7 +4166,7 @@ function followPaceIsFast(){
 function paceTolBonus(L, w){
   return (followOnly && L >= 4 && words[ptr] === w && followPaceIsFast()) ? 1 : 0;
 }
-const FOLLOW_SIMILAR_CLASSES = [['س','ص'],['ت','ط'],['د','ض'],['ذ','ز','ظ'],['ح','ه','خ'],['ع','غ'],['ق','ك'],['ا','ء','ؤ','ئ'],['ي','ى'],['ة','ه'],['ث','س']];
+const FOLLOW_SIMILAR_CLASSES = [['س','ص'],['ت','ط'],['د','ض'],['ذ','ز','ظ'],['ح','ه','خ'],['ع','غ'],['ق','ك'],['ا','ء','ؤ','ئ'],['ي','ى'],['ة','ه'],['ث','س'],['ر','ل']];
 const FOLLOW_SIMILAR_MAP = {};
 FOLLOW_SIMILAR_CLASSES.forEach(g => g.forEach(ch => { FOLLOW_SIMILAR_MAP[ch] = g[0]; }));
 function followSimilarCanon(s){ let out=''; for(let i=0;i<(s||'').length;i++) out += FOLLOW_SIMILAR_MAP[s[i]] || s[i]; return out; }
@@ -6297,10 +6297,10 @@ const GHUNNAH_DEFAULT_MORA_MS = 110;    /* used until the speaker's pace is know
 
 /* Per-speaker nasal baseline, learned from the speaker's own non-nasal words. */
 const SPEAKER_NASAL_KEY  = 'qc.ghunnahProfile';
-const NASAL_DEFAULT      = { dom: 0.40, frac: 0.55 };
+const NASAL_DEFAULT      = { dom: 0.32, frac: 0.40 };
 const NASAL_WARM_MIN     = 8;           /* baseline words needed before tuning */
-const NASAL_DOM_MARGIN   = 0.12;
-const NASAL_DOM_MIN      = 0.30;
+const NASAL_DOM_MARGIN   = 0.08;
+const NASAL_DOM_MIN      = 0.24;
 const NASAL_DOM_MAX      = 0.60;
 const speakerNasal       = { baseDom: 0, baseN: 0 };
 
