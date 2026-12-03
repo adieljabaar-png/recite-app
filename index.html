@@ -4189,6 +4189,12 @@ function isMatchWord(hNorm, hPhon, hPhonLoose, w){
   const la = hNorm.length, lb = wNorm.length;
   if(Math.abs(la - lb) > 3) return false;
   if(hNorm === wNorm) return true;
+  /* Tajweed ASR often confuses ر and ل. Treat only this pair as equivalent
+     for Tajweed word alignment; do not loosen Follow mode or Tajweed rules. */
+  if(coachTajweedReady && !followOnly){
+    const rlCanon = s => String(s || '').replace(/[رل]/g, 'ر');
+    if(rlCanon(hNorm) === rlCanon(wNorm)) return true;
+  }
   const L = la > lb ? la : lb;
   if(L < 2) return false;
   const tol = toleranceFor(L) + paceTolBonus(L, w);
@@ -8111,7 +8117,26 @@ async function gradeFull(tokens, startIdx){
         }
       }
       const matchesCurrent = heard === words[ptr].norm || isMatchWord(heard, hPhon, null, words[ptr]);
-      if(ptr > 0 && !matchesCurrent && isMatchWord(heard, hPhon, null, words[ptr - 1])){ pendingHeard.length = 0; used++; continue; }
+      /* Tajweed delayed-token recovery: ASR can emit a word after the pointer
+         has already advanced. Check the previous three Quran words before
+         treating that token as a misread of the current word. Apply the token
+         to its actual historical word for rule checks; keep ptr at the next
+         expected word (never rewind into a loop). */
+      if(!followOnly && !matchesCurrent && ptr > 0){
+        let priorIdx = -1;
+        for(let back = 1; back <= 3 && ptr - back >= 0; back++){
+          const prior = words[ptr - back];
+          if(prior && isMatchWord(heard, hPhon, null, prior)){ priorIdx = ptr - back; break; }
+        }
+        if(priorIdx >= 0){
+          const prior = words[priorIdx];
+          const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
+          commitCorrect(priorIdx, seg);
+          runStrict1Checks(priorIdx, heard, { timingReliable: false, skipTiming: true, rawHeard: rawTok });
+          pendingHeard.length = 0;
+          used++; continue;
+        }
+      }
       if(heard.length < 2 && heard !== words[ptr].norm && words[ptr].norm.length > 1){ used++; continue; }
 
       if(matchesCurrent){
