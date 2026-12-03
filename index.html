@@ -2468,6 +2468,8 @@ body.light-mode .jump-input{background:#fff}
 .jump-go{height:2.7778rem;padding:0 1.1364rem;border:0;border-radius:0.7576rem;background:#F5C542;color:#111;font-weight:800;font-size:.95rem;cursor:pointer}
 .jump-hint{font-size:.78rem;color:var(--muted);margin-top:0.3788rem}
 .jump-err{font-size:.82rem;color:#ff6b6b;margin-top:0.3788rem;min-height:1.1em}
+
+.word-search{display:flex;gap:.5rem;margin-top:.5rem}.word-search-input{flex:1;min-width:0;height:2.8rem;border:1px solid var(--border,#2a3446);border-radius:.75rem;background:#0d1421;color:var(--text);padding:0 .75rem;font-size:1.2rem}body.light-mode .word-search-input{background:#fff}.word-search-go{border:0;border-radius:.75rem;background:#F5C542;color:#111;font-weight:800;padding:0 1rem}.word-search-results{display:grid;gap:.35rem;margin-top:.5rem}.word-result{display:flex;justify-content:space-between;align-items:center;gap:.5rem;width:100%;text-align:start;padding:.65rem .75rem;border:1px solid var(--border,#2a3446);border-radius:.65rem;background:var(--panel,#0d1421);color:var(--text);font-weight:700}.word-result .word-location{font-size:.82rem;color:var(--muted);white-space:nowrap}.word-result .word-ar{font-family:'Amiri Quran','Amiri',serif;font-size:1.3rem}
 .continue-card{display:flex;gap:0.6313rem;align-items:center;border:1px solid var(--border,#2a3446);border-radius:0.7576rem;padding:0.7576rem;background:#0d1421}
 body.light-mode .continue-card{background:#eef2f8}
 .continue-card .cc-text{flex:1;min-width:0}
@@ -2723,6 +2725,11 @@ body.light-mode .share-arabic{color:#1a2233;}
     .app{max-width:1200px}
   }
 </style>
+
+<style id="qc-quran-download-style">
+#qcQuranDownloadModal{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:16px}#qcQuranDownloadModal.open{display:flex}.qc-dl-card{width:min(100%,440px);max-height:90dvh;overflow:auto;background:var(--panel,#101827);color:var(--text,#fff);border:1px solid var(--border,#344056);border-radius:18px;padding:18px;box-shadow:0 18px 70px #0008}.qc-dl-card h3{margin:0 0 8px;font-size:1.1rem}.qc-dl-card p{font-size:.88rem;color:var(--muted,#aab4c4);line-height:1.45}.qc-dl-option{display:flex;align-items:center;gap:10px;padding:12px 8px;border-bottom:1px solid var(--border,#344056);font-size:.95rem}.qc-dl-option input{width:20px;height:20px;accent-color:#e9b92e}.qc-dl-option .qc-dl-status{margin-left:auto;font-size:.8rem;color:#50c878}.qc-dl-actions{display:flex;gap:8px;margin-top:14px}.qc-dl-actions button{flex:1;border:0;border-radius:10px;padding:12px;font-weight:700}.qc-dl-start{background:#f5c542;color:#111}.qc-dl-close{background:var(--border,#344056);color:var(--text,#fff)}#qcQuranDlProgress{font-size:.85rem;margin-top:10px;min-height:1.2em}.qc-dl-launch{border:1px solid #c9a32f;background:transparent;color:inherit;border-radius:.65rem;padding:.55rem .75rem;font-weight:700;white-space:nowrap}.qc-dl-launch.done{border-color:#36a96c;color:#55cf8a}
+</style>
+
 </head>
 <body class="page-dark tajweed-full">
 <script>
@@ -2954,15 +2961,19 @@ body.light-mode .share-arabic{color:#1a2233;}
   </div>
   <div class="index-panel" id="surahIdxJumpPanel" role="tabpanel" hidden="">
     <div class="jump-row">
-      <div class="jump-seg" role="group" aria-label="Jump by">
+      <div class="jump-seg" role="group" aria-label="Search type">
         <button type="button" data-jump-kind="page" class="active">Page</button>
-        <button type="button" data-jump-kind="surah">Surah</button>
-        <button type="button" data-jump-kind="juz">Juz</button>
+        <button type="button" data-jump-kind="word">Word</button>
       </div>
-      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter number" aria-label="Number to jump to">
+      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter page number" aria-label="Enter page number">
       <button type="button" class="jump-go">Go</button>
     </div>
-    <div class="jump-hint">Page 1–604 · Surah 1–114 · Juz 1–30</div>
+    <div class="word-search" hidden>
+      <input type="text" class="word-search-input" dir="rtl" lang="ar" inputmode="text" autocomplete="off" placeholder="اكتب كلمة قرآنية" aria-label="Arabic Quran word" pattern="[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\u064B-\\u065F\\u0670\\u06D6-\\u06ED ]+">
+      <button type="button" class="word-search-go">Search</button>
+    </div>
+    <div class="word-search-results" aria-live="polite"></div>
+    <div class="jump-hint">Page 1–604</div>
     <div class="jump-err" aria-live="polite"></div>
   </div>
   <div class="index-panel" id="surahIdxContinuePanel" role="tabpanel" hidden="">
@@ -2989,15 +3000,19 @@ body.light-mode .share-arabic{color:#1a2233;}
   </div>
   <div class="index-panel" id="juzIdxJumpPanel" role="tabpanel" hidden="">
     <div class="jump-row">
-      <div class="jump-seg" role="group" aria-label="Jump by">
+      <div class="jump-seg" role="group" aria-label="Search type">
         <button type="button" data-jump-kind="page" class="active">Page</button>
-        <button type="button" data-jump-kind="surah">Surah</button>
-        <button type="button" data-jump-kind="juz">Juz</button>
+        <button type="button" data-jump-kind="word">Word</button>
       </div>
-      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter number" aria-label="Number to jump to">
+      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter page number" aria-label="Enter page number">
       <button type="button" class="jump-go">Go</button>
     </div>
-    <div class="jump-hint">Page 1–604 · Surah 1–114 · Juz 1–30</div>
+    <div class="word-search" hidden>
+      <input type="text" class="word-search-input" dir="rtl" lang="ar" inputmode="text" autocomplete="off" placeholder="اكتب كلمة قرآنية" aria-label="Arabic Quran word" pattern="[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\u064B-\\u065F\\u0670\\u06D6-\\u06ED ]+">
+      <button type="button" class="word-search-go">Search</button>
+    </div>
+    <div class="word-search-results" aria-live="polite"></div>
+    <div class="jump-hint">Page 1–604</div>
     <div class="jump-err" aria-live="polite"></div>
   </div>
   <div class="index-panel" id="juzIdxContinuePanel" role="tabpanel" hidden="">
@@ -9370,15 +9385,11 @@ function showIndexPanel(prefix, which){
 }
 function doIndexJump(prefix){
   var jumpPanel = document.getElementById(prefix+'JumpPanel'); if(!jumpPanel) return;
-  var kind = jumpPanel.dataset.jumpKind || 'page';
   var inp = jumpPanel.querySelector('.jump-input'), err = jumpPanel.querySelector('.jump-err');
-  var max = (kind==='page' ? 604 : kind==='surah' ? 114 : 30);
-  var n = parseInt(inp ? inp.value : '', 10);
-  if(!n || n < 1 || n > max){ if(err) err.textContent = 'Please enter a ' + kind + ' number between 1 and ' + max + '.'; if(inp) inp.focus(); return; }
+  var n = parseInt(inp ? inp.value : '', 10), max = 604;
+  if(!n || n < 1 || n > max){ if(err) err.textContent = 'Please enter a page number between 1 and 604.'; if(inp) inp.focus(); return; }
   if(err) err.textContent = '';
-  if(kind==='page'){ openViewer('read',{hideFullscreen:true}); loadReaderPage(n); }
-  else if(kind==='surah'){ openSurahInReader(n); }
-  else { openJuzInReader(n); }
+  openViewer('read',{hideFullscreen:true}); loadReaderPage(n);
 }
 // ONE delegated handler for every Jump/Continue control on both indexes.
 // No per-element listeners, no dataset.wired flag — nothing for a
@@ -9386,6 +9397,7 @@ function doIndexJump(prefix){
 var __indexTabsDelegated = false;
 function wireAllIndexJumpContinue(){
   refreshContinueCard('surahIdx'); refreshContinueCard('juzIdx');
+  ['surahIdx','juzIdx'].forEach(function(p){var el=document.getElementById(p+'JumpPanel');if(el&&!el.dataset.jumpKind)el.dataset.jumpKind='page';});
   if(__indexTabsDelegated) return;
   __indexTabsDelegated = true;
   document.addEventListener('click', function(e){
@@ -9397,18 +9409,33 @@ function wireAllIndexJumpContinue(){
       panel.dataset.jumpKind = segBtn.dataset.jumpKind || 'page';
       panel.querySelectorAll('.jump-seg button').forEach(function(x){ x.classList.toggle('active', x===segBtn); });
       var inp = panel.querySelector('.jump-input'), kind = panel.dataset.jumpKind;
-      if(inp){ inp.max = (kind==='page' ? 604 : kind==='surah' ? 114 : 30); inp.placeholder = 'Enter ' + kind + ' number'; inp.setAttribute('aria-label', 'Enter ' + kind + ' number'); }
+      var wordBox = panel.querySelector('.word-search');
+      if(wordBox) wordBox.hidden = kind !== 'word';
+      if(inp){ inp.hidden = kind === 'word'; inp.max = 604; inp.min = 1; inp.placeholder = 'Enter page number'; inp.setAttribute('aria-label', 'Enter page number'); }
+      var go = panel.querySelector('.jump-go'); if(go) go.hidden = kind === 'word';
       var err = panel.querySelector('.jump-err'); if(err) err.textContent = '';
+      var results = panel.querySelector('.word-search-results'); if(results) results.textContent = '';
       return;
     }
+    var wordGo = e.target.closest && e.target.closest('.word-search-go');
+    if(wordGo){ var wpre=indexPrefixFromEl(wordGo); if(wpre) searchQuranWord(wpre); return; }
     var go = e.target.closest && e.target.closest('.jump-go');
     if(go){ var pre2 = indexPrefixFromEl(go); if(pre2) doIndexJump(pre2); return; }
     var resume = e.target.closest && e.target.closest('.continue-btn');
     if(resume){ var last = getLastReaderPage(); if(!last) return; openViewer('read',{hideFullscreen:true}); loadReaderPage(last.page); return; }
   });
   // Enter key inside the number field
+  document.addEventListener('input', function(e){
+    var wordInput=e.target.closest && e.target.closest('.word-search-input');
+    if(wordInput){
+      var clean=normalizeArabicSearchWord(wordInput.value);
+      if(clean!==wordInput.value) wordInput.value=clean;
+    }
+  });
   document.addEventListener('keydown', function(e){
     if(e.key!=='Enter') return;
+    var wordInp = e.target.closest && e.target.closest('.word-search-input');
+    if(wordInp){ e.preventDefault(); var wp = indexPrefixFromEl(wordInp); if(wp) searchQuranWord(wp); return; }
     var inp = e.target.closest && e.target.closest('.jump-input');
     if(!inp) return;
     e.preventDefault();
@@ -9420,6 +9447,57 @@ document.addEventListener('visibilitychange', function(){ if(document.hidden){ t
 // Wire as soon as the DOM is ready, not only when a tile is tapped.
 if(document.readyState==='loading'){ document.addEventListener('DOMContentLoaded', wireAllIndexJumpContinue); } else { wireAllIndexJumpContinue(); }
 
+
+function normalizeArabicSearchWord(value){
+  return String(value||'').replace(/[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]/g,'').trim().replace(/\s+/g,' ');
+}
+async function searchQuranWord(prefix){
+  var panel=document.getElementById(prefix+'JumpPanel'); if(!panel) return;
+  var input=panel.querySelector('.word-search-input'), results=panel.querySelector('.word-search-results');
+  var query=normalizeArabicSearchWord(input&&input.value);
+  if(!query){ if(results) results.textContent='Type an Arabic Quranic word to search.'; input&&input.focus(); return; }
+  if(results) results.textContent='Searching Quran online…';
+  try{
+    var url='/api/quran-word-search?query='+encodeURIComponent(query);
+    var response=await fetchWithTimeout(url,FETCH_TIMEOUT_MS);
+    var data=await response.json().catch(function(){return {};});
+    if(!response.ok) throw new Error(data.error||'Search request failed');
+    var hits=Array.isArray(data.results)?data.results:[];
+    if(!hits.length){ results.textContent='No matching Quranic words found.'; return; }
+    var chapters=await ensureChapters();
+    results.textContent='';
+    hits.forEach(function(hit){
+      var key=String(hit.key||hit.verse_key||'');
+      var parts=key.split(':'); var surah=Number(parts[0]), ayah=Number(parts[1]);
+      if(!surah||!ayah) return;
+      var chapter=chapters.find(function(c){return Number(c.number)===surah;});
+      var name=chapter?(chapter.englishName||chapter.name):('Surah '+surah);
+      var btn=document.createElement('button'); btn.type='button'; btn.className='word-result';
+      var ar=document.createElement('span'); ar.className='word-ar'; ar.textContent=hit.arabic||hit.name||query;
+      var loc=document.createElement('span'); loc.className='word-location'; loc.textContent=name+' · Ayah '+ayah;
+      btn.append(ar,loc);
+      btn.addEventListener('click',async function(){
+        btn.disabled=true;
+        try{
+          var page=Number(hit.page_number||hit.page||0);
+          if(!(page>=1&&page<=604)){
+            var pr=await fetchWithTimeout('/api/quran-word-search?key='+encodeURIComponent(key),FETCH_TIMEOUT_MS);
+            var pj=await pr.json().catch(function(){return {};});
+            if(!pr.ok) throw new Error(pj.error||'Could not locate page');
+            page=Number(pj.page);
+          }
+          if(page>=1&&page<=604){openViewer('read',{hideFullscreen:true});loadReaderPage(page);}
+          else throw new Error('Page not found');
+        }catch(_){ if(results) results.textContent='Could not locate this word’s page. Check your connection and try again.'; }
+        finally{btn.disabled=false;}
+      });
+      results.appendChild(btn);
+    });
+    if(!results.children.length) results.textContent='No matching Quranic words found.';
+  }catch(e){
+    if(results) results.textContent=(e&&e.message==='Search permission is not enabled')?'Online Quran search is not enabled for this app yet.':'Could not search Quran online. Check your connection and try again.';
+  }
+}
 async function renderSurahIndex(){
   surahIndexList.innerHTML = '<div class="loading">Loading…</div>';
   try{
@@ -13697,4 +13775,44 @@ window.addEventListener('contextmenu', function(event) {
   if(window.visualViewport)window.visualViewport.addEventListener('resize',sync);
 }catch(e){}})();
 </script>
+
+<div id="qcQuranDownloadModal" role="dialog" aria-modal="true" aria-labelledby="qcQuranDlTitle">
+ <div class="qc-dl-card"><h3 id="qcQuranDlTitle">Download Quran for offline word search</h3>
+ <p>Select the text you want stored on this device. Arabic Quran text is required for offline Arabic word search. English and Turkish are verse translations, not word-by-word glosses. Keep this page open until the download finishes.</p>
+ <label class="qc-dl-option"><input type="checkbox" id="qcDlArabic" checked><span>Arabic Quran text (required for word search)</span><span class="qc-dl-status" id="qcDlArabicStatus"></span></label>
+ <label class="qc-dl-option"><input type="checkbox" id="qcDlEnglish"><span>English translation text</span><span class="qc-dl-status" id="qcDlEnglishStatus"></span></label>
+ <label class="qc-dl-option"><input type="checkbox" id="qcDlTurkish"><span>Turkish translation text</span><span class="qc-dl-status" id="qcDlTurkishStatus"></span></label>
+ <div id="qcQuranDlProgress" aria-live="polite"></div><div class="qc-dl-actions"><button class="qc-dl-close" type="button" id="qcQuranDlClose">Close</button><button class="qc-dl-start" type="button" id="qcQuranDlStart">Download selected</button></div></div>
+</div>
+
+
+<script id="qc-quran-offline-download">
+(function(){
+'use strict';
+const API='https://api.quran.com/api/v4', DB='recite-quran-offline-v1', STORE='pages';
+const modal=document.getElementById('qcQuranDownloadModal'); if(!modal)return;
+let dbPromise;
+function db(){if(dbPromise)return dbPromise;dbPromise=new Promise((resolve,reject)=>{const req=indexedDB.open(DB,1);req.onupgradeneeded=()=>{const d=req.result;if(!d.objectStoreNames.contains(STORE))d.createObjectStore(STORE,{keyPath:'id'});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});return dbPromise;}
+async function putMany(rows){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction(STORE,'readwrite'),st=tx.objectStore(STORE);rows.forEach(x=>st.put(x));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});}
+async function getAll(prefix){const d=await db();return new Promise((resolve,reject)=>{const req=d.transaction(STORE,'readonly').objectStore(STORE).getAll();req.onsuccess=()=>resolve(req.result.filter(x=>x.id.startsWith(prefix)));req.onerror=()=>reject(req.error);});}
+const $=id=>document.getElementById(id), progress=$('qcQuranDlProgress');
+function setStatus(id,yes){$(id).textContent=yes?'✓ Saved':'';}
+async function refresh(){try{setStatus('qcDlArabicStatus',(await getAll('ar:')).length===604);setStatus('qcDlEnglishStatus',(await getAll('en:')).length===604);setStatus('qcDlTurkishStatus',(await getAll('tr:')).length===604);}catch(_){}}
+function open(){modal.classList.add('open');modal.querySelector('input').focus();refresh();}
+function close(){modal.classList.remove('open');}
+document.addEventListener('click',e=>{const b=e.target.closest('.qc-dl-launch');if(b){e.preventDefault();open();}},true);
+$('qcQuranDlClose').addEventListener('click',close);modal.addEventListener('click',e=>{if(e.target===modal)close();});
+async function fetchPage(page,lang){const trans=lang==='en'?203:lang==='tr'?77:null;let url=API+'/verses/by_page/'+page+'?fields=text_indopak&per_page=300&word_fields=text_indopak'+(trans?'&translations='+trans:'');const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status+' on page '+page);const j=await r.json();if(!Array.isArray(j.verses)||!j.verses.length)throw Error('No verses returned for page '+page);return j.verses.map(v=>({key:v.verse_key||'',arabic:v.text_indopak||'',translation:(v.translations||[]).map(t=>String(t.text||'').replace(/<[^>]*>/g,'')).join(' ').trim(),page:Number(v.page_number)||page}));}
+async function downloadSet(lang,prefix,label){const existing=await getAll(prefix);const have=new Set(existing.map(x=>Number(x.id.slice(prefix.length))));let completed=have.size;progress.textContent=label+': '+completed+'/604 pages already saved.';for(let page=1;page<=604;page++){if(have.has(page))continue;let verses,attempt=0;while(true){try{verses=await fetchPage(page,lang);break;}catch(err){if(++attempt>=3)throw err;await new Promise(r=>setTimeout(r,500*attempt));}}await putMany([{id:prefix+page,page,lang,verses,complete:true}]);completed++;if(page%8===0||page===604)progress.textContent=label+': '+completed+'/604 pages saved.';}
+}
+$('qcQuranDlStart').addEventListener('click',async()=>{const tasks=[];if($('qcDlArabic').checked)tasks.push(['ar:','Arabic Quran text','ar']);if($('qcDlEnglish').checked)tasks.push(['en:','English translation','en']);if($('qcDlTurkish').checked)tasks.push(['tr:','Turkish translation','tr']);if(!tasks.length){progress.textContent='Select at least one download.';return;}const btn=$('qcQuranDlStart');btn.disabled=true;try{for(const [prefix,label,lang] of tasks){await downloadSet(lang,prefix,label);setStatus(prefix==='ar:'?'qcDlArabicStatus':prefix==='en:'?'qcDlEnglishStatus':'qcDlTurkishStatus',true);}progress.textContent='Selected downloads are complete and saved on this device.';document.querySelectorAll('.qc-dl-launch').forEach(b=>b.classList.add('done'));}catch(e){progress.textContent='Download stopped: '+(e.message||'network or storage error')+'. Your completed pages are saved; retry to continue.';}finally{btn.disabled=false;await refresh();}});
+function norm(s){return String(s||'').normalize('NFKC').replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g,'').replace(/[ٱأإآ]/g,'ا').replace(/ى/g,'ي').replace(/ؤ/g,'و').replace(/ئ/g,'ي').replace(/ـ/g,'').replace(/[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]/g,'').replace(/\s+/g,' ').trim();}
+async function offlineSearch(panel){const input=panel.querySelector('.word-search-input'),out=panel.querySelector('.word-search-results'),q=norm(input.value);if(!q){out.textContent='Enter an Arabic Quranic word.';return;}const pages=await getAll('ar:');if(pages.length!==604){out.textContent='Download the Arabic Quran text first to enable offline word search.';open();return;}out.textContent='Searching downloaded Quran…';const hits=[];for(const pg of pages){for(const v of pg.verses||[]){if(norm(v.arabic).includes(q))hits.push({key:v.key,page:pg.page,arabic:v.arabic});}}if(!hits.length){out.textContent='No matches in the downloaded Quran text.';return;}out.textContent='';for(const hit of hits){const [surah,ayah]=hit.key.split(':');const b=document.createElement('button');b.type='button';b.className='word-result';const a=document.createElement('span');a.className='word-ar';a.textContent=hit.arabic;const l=document.createElement('span');l.className='word-location';l.textContent='Surah '+surah+' · Ayah '+ayah;b.append(a,l);b.addEventListener('click',()=>{if(typeof openViewer==='function'&&typeof loadReaderPage==='function'){openViewer('read',{hideFullscreen:true});loadReaderPage(Number(hit.page));}});out.appendChild(b);}}
+document.addEventListener('click',e=>{const go=e.target.closest('.word-search-go');if(!go)return;const panel=go.closest('.index-panel');if(!panel)return;e.preventDefault();e.stopImmediatePropagation();offlineSearch(panel).catch(err=>{const out=panel.querySelector('.word-search-results');out.textContent='Offline search could not read saved data: '+err.message;});},true);
+// Add an explicit download entry beside both Word search fields.
+document.querySelectorAll('.word-search').forEach(box=>{const b=document.createElement('button');b.type='button';b.className='qc-dl-launch';b.textContent='⬇ Download Quran';box.appendChild(b);});
+refresh();
+})();
+</script>
+
 </body></html>
