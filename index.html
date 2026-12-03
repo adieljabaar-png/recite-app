@@ -5185,6 +5185,10 @@ const rmsAnalyser = (function(){
   let running = false, ctx = null, ctxOwned = false, source = null, analyser = null,
       timeBuf = null, freqBuf = null, timer = null;
   let _lastCalibrationAt = 0;
+  /* Shared, monotonic ASR↔RMS assignment cursor. A segment may be assigned
+     to at most one recognised word; the acoustic checks never reuse the
+     newest segment for a later token. */
+  let _lastAssignedSegmentEnd = -Infinity;
 
   function calibrateMinRms(){
     if (samples.length < 60) return;
@@ -5281,6 +5285,7 @@ const rmsAnalyser = (function(){
   }
   function start(stream){
     if (running) return true;
+    _lastAssignedSegmentEnd = -Infinity;
     if (!stream) return false;
     try{
       const shared = window.__sharedAudioCtx;
@@ -5311,6 +5316,7 @@ const rmsAnalyser = (function(){
   }
   function stop(){
     running = false;
+    _lastAssignedSegmentEnd = -Infinity;
     if (timer){ clearTimeout(timer); timer = null; }
     if (source){ try{ source.disconnect(); }catch(_){} source = null; }
     if (analyser){ try{ analyser.disconnect(); }catch(_){} analyser = null; }
@@ -5377,9 +5383,20 @@ const rmsAnalyser = (function(){
     return merged;
   }
   function segmentEndingBefore(t){
-    if (!samples.length) return null;
-    const segs = segments(0, t + 100);
-    return segs.length ? segs[segs.length - 1] : null;
+    if (!samples.length || !Number.isFinite(t)) return null;
+    /* Consume the oldest complete, not-yet-assigned speech segment. Using
+       the latest segment paired delayed ASR words with later audio; this
+       ordered cursor preserves stream order and prevents segment reuse. */
+    const segs = segments(0, t);
+    for (let i = 0; i < segs.length; i++){
+      const seg = segs[i];
+      if (!seg || !Number.isFinite(seg.start) || !Number.isFinite(seg.end)) continue;
+      if (seg.end <= _lastAssignedSegmentEnd) continue;
+      if (seg.end > t) continue;
+      _lastAssignedSegmentEnd = seg.end;
+      return { ...seg, assigned: true, alignment: 'ordered-rms-segment' };
+    }
+    return null;
   }
   function vowelRun(t0, t1){
     if (!(t1 > t0)) return { durationMs: 0 };
