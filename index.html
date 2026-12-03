@@ -6890,6 +6890,9 @@ function checkAllNasalRules(w, heard, align){
   }
   if (!nasalRules.length) return;
 
+  /* A low-confidence ASR↔audio pairing cannot safely support a nasal verdict.
+     Defer this word's acoustic check rather than grading a neighbouring word's RMS. */
+  if (align && align.available && !align.confident && w.audio) return;
   const c = nasalContext(w, align);
   const confident = !!(align && align.available && align.confident);
 
@@ -8092,6 +8095,20 @@ function gradeFollowFast(tokens, startIdx){
   return used;
 }
 
+/* Tajweed-only ASR equivalence: tolerate ذ/ز confusion and omitted/extra long-vowel letters
+   (ا، و، ي، ى) without changing Quran text or Follow-mode matching. */
+function tajweedTokenCanon(s){
+  return String(s || '').replace(/[اويى]/g, '').replace(/[ذز]/g, 'ذ');
+}
+function isTajweedTokenMatch(heard, hPhon, w){
+  if (!w) return false;
+  if (heard === w.norm || isMatchWord(heard, hPhon, null, w)) return true;
+  const h = tajweedTokenCanon(heard);
+  const expected = tajweedTokenCanon(w.norm);
+  if (!h || !expected) return false;
+  return h === expected;
+}
+
 const FULL_LOOKAHEAD = 5;
 
 async function gradeFull(tokens, startIdx){
@@ -8133,7 +8150,7 @@ async function gradeFull(tokens, startIdx){
           used++; continue;
         }
       }
-      const matchesCurrent = heard === words[ptr].norm || isMatchWord(heard, hPhon, null, words[ptr]);
+      const matchesCurrent = isTajweedTokenMatch(heard, hPhon, words[ptr]);
       /* Tajweed delayed-token recovery: ASR can emit a word after the pointer
          has already advanced. Check the previous three Quran words before
          treating that token as a misread of the current word. Apply the token
@@ -8143,7 +8160,7 @@ async function gradeFull(tokens, startIdx){
         let priorIdx = -1;
         for(let back = 1; back <= 3 && ptr - back >= 0; back++){
           const prior = words[ptr - back];
-          if(prior && isMatchWord(heard, hPhon, null, prior)){ priorIdx = ptr - back; break; }
+          if(prior && isTajweedTokenMatch(heard, hPhon, prior)){ priorIdx = ptr - back; break; }
         }
         if(priorIdx >= 0){
           const prior = words[priorIdx];
