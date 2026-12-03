@@ -7053,22 +7053,34 @@ async function runSpeechResultProcessing(snap) {
           scheduleHUD();
         }
       }
-      /* Pointer-match fast commit: the next uncommitted interim token is accepted at
-         once when it matches the word the reader is waiting for. Only words that do
-         not match the expected word still need the stable-prefix rule above. */
-      if (followOnly && (bestConf === 0 || bestConf >= floor)) {
+      /* Pointer-match fast commit: in either Tajweed or Follow, a directly
+         matching interim word may advance the pointer without waiting for a final
+         phrase. Tajweed interim commits run non-timing checks only; duration rules
+         wait for finalized ASR timing so an unstable partial cannot create a false
+         Madd/Ghunnah warning. Non-matching interim words are never graded as errors. */
+      if (bestConf === 0 || bestConf >= floor) {
         let a2 = interimProgress.get(i) || 0;
         let guardN = 0;
         while (a2 < toks.length && guardN++ < 4 && interimMatchesPointer(toks[a2])) {
-          const ptrBefore = ptr;
+          const rawInterimTok = toks[a2];
           a2++;
           interimProgress.set(i, a2);
-          recPush([toks[a2 - 1]]);
-          const usedFast = await grade(recTokens, recCursor);
-          recCursor = Math.min(recCursor + usedFast, recTokens.length);
-          if (recCursor >= recTokens.length) { recTokens.length = 0; recCursor = 0; }
+          if (followOnly) {
+            recPush([rawInterimTok]);
+            const usedFast = await grade(recTokens, recCursor);
+            recCursor = Math.min(recCursor + usedFast, recTokens.length);
+            if (recCursor >= recTokens.length) { recTokens.length = 0; recCursor = 0; }
+          } else {
+            const idx = ptr;
+            const heard = normArCached(rawInterimTok);
+            commitCorrect(idx, null);
+            runStrict1Checks(idx, heard, { timingReliable: false, skipTiming: true, rawHeard: rawInterimTok });
+            advancePast(1);
+            pendingHeard.length = 0;
+            consecutiveReds = 0;
+            noteFollowProgress();
+          }
           scheduleHUD();
-          if (ptr === ptrBefore) break;
         }
       }
       const tail = toks.slice(-4).join(' ');
@@ -7085,19 +7097,24 @@ async function runSpeechResultProcessing(snap) {
    exit-confidence check on the last word of an ayah. Used to commit an interim
    token immediately instead of waiting for a second interim or a final result. */
 function interimMatchesPointer(rawTok){
-  if(!followOnly || ptr >= words.length) return false;
+  if(ptr >= words.length) return false;
   const w = words[ptr];
   if(!w || w.isMuqattaat) return false;
   const heard = normArCached(rawTok);
   if(!heard) return false;
   const hPhon = phonArCached(rawTok);
   const hPhonLoose = phonLooseArCached(rawTok);
-  if(!(isMatchWord(heard, hPhon, hPhonLoose, w) || followAlPrefixMatch(heard, w) || isFollowConfusionMatch(heard, w))) return false;
-  const nextW = words[ptr + 1];
-  if(!nextW || nextW.verse !== w.verse){
-    if(followExitConfidence(heard, hPhon, hPhonLoose, w) < FOLLOW_TAU_EXIT) return false;
+  if(followOnly){
+    if(!(isMatchWord(heard, hPhon, hPhonLoose, w) || followAlPrefixMatch(heard, w) || isFollowConfusionMatch(heard, w))) return false;
+    const nextW = words[ptr + 1];
+    if(!nextW || nextW.verse !== w.verse){
+      if(followExitConfidence(heard, hPhon, hPhonLoose, w) < FOLLOW_TAU_EXIT) return false;
+    }
+    return true;
   }
-  return true;
+  /* Tajweed mode advances only on a direct expected-word match; it does not
+     accept fuzzy interim matches or mark interim mismatches as errors. */
+  return isTajweedTokenMatch(heard, hPhon, w);
 }
 
 function scoreAlternativeToks(toks, startPtr){
@@ -8571,6 +8588,7 @@ function advancePast(n){
   } catch (_) {}
   leaving.forEach(v => { if(v !== nextVerse) completeVerse(v); });
   updateCurrent(); noteAdvance(advanced); scheduleSaveProgress();
+  scheduleAutoScroll();
 }
 function commitCorrect(i, seg){
   const w = words[i]; if(!w) return;
