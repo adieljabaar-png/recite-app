@@ -2468,6 +2468,8 @@ body.light-mode .jump-input{background:#fff}
 .jump-go{height:2.7778rem;padding:0 1.1364rem;border:0;border-radius:0.7576rem;background:#F5C542;color:#111;font-weight:800;font-size:.95rem;cursor:pointer}
 .jump-hint{font-size:.78rem;color:var(--muted);margin-top:0.3788rem}
 .jump-err{font-size:.82rem;color:#ff6b6b;margin-top:0.3788rem;min-height:1.1em}
+
+.word-search{display:flex;gap:.5rem;margin-top:.5rem}.word-search-input{flex:1;min-width:0;height:2.8rem;border:1px solid var(--border,#2a3446);border-radius:.75rem;background:#0d1421;color:var(--text);padding:0 .75rem;font-size:1.2rem}body.light-mode .word-search-input{background:#fff}.word-search-go{border:0;border-radius:.75rem;background:#F5C542;color:#111;font-weight:800;padding:0 1rem}.word-search-results{display:grid;gap:.35rem;margin-top:.5rem}.word-result{display:flex;justify-content:space-between;align-items:center;gap:.5rem;width:100%;text-align:start;padding:.65rem .75rem;border:1px solid var(--border,#2a3446);border-radius:.65rem;background:var(--panel,#0d1421);color:var(--text);font-weight:700}.word-result .word-location{font-size:.82rem;color:var(--muted);white-space:nowrap}.word-result .word-ar{font-family:'Amiri Quran','Amiri',serif;font-size:1.3rem}
 .continue-card{display:flex;gap:0.6313rem;align-items:center;border:1px solid var(--border,#2a3446);border-radius:0.7576rem;padding:0.7576rem;background:#0d1421}
 body.light-mode .continue-card{background:#eef2f8}
 .continue-card .cc-text{flex:1;min-width:0}
@@ -2954,15 +2956,19 @@ body.light-mode .share-arabic{color:#1a2233;}
   </div>
   <div class="index-panel" id="surahIdxJumpPanel" role="tabpanel" hidden="">
     <div class="jump-row">
-      <div class="jump-seg" role="group" aria-label="Jump by">
+      <div class="jump-seg" role="group" aria-label="Search type">
         <button type="button" data-jump-kind="page" class="active">Page</button>
-        <button type="button" data-jump-kind="surah">Surah</button>
-        <button type="button" data-jump-kind="juz">Juz</button>
+        <button type="button" data-jump-kind="word">Word</button>
       </div>
-      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter number" aria-label="Number to jump to">
+      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter page number" aria-label="Enter page number">
       <button type="button" class="jump-go">Go</button>
     </div>
-    <div class="jump-hint">Page 1–604 · Surah 1–114 · Juz 1–30</div>
+    <div class="word-search" hidden>
+      <input type="text" class="word-search-input" dir="rtl" lang="ar" inputmode="text" autocomplete="off" placeholder="اكتب كلمة قرآنية" aria-label="Arabic Quran word" pattern="[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\u064B-\\u065F\\u0670\\u06D6-\\u06ED ]+">
+      <button type="button" class="word-search-go">Search</button>
+    </div>
+    <div class="word-search-results" aria-live="polite"></div>
+    <div class="jump-hint">Page 1–604</div>
     <div class="jump-err" aria-live="polite"></div>
   </div>
   <div class="index-panel" id="surahIdxContinuePanel" role="tabpanel" hidden="">
@@ -2989,15 +2995,19 @@ body.light-mode .share-arabic{color:#1a2233;}
   </div>
   <div class="index-panel" id="juzIdxJumpPanel" role="tabpanel" hidden="">
     <div class="jump-row">
-      <div class="jump-seg" role="group" aria-label="Jump by">
+      <div class="jump-seg" role="group" aria-label="Search type">
         <button type="button" data-jump-kind="page" class="active">Page</button>
-        <button type="button" data-jump-kind="surah">Surah</button>
-        <button type="button" data-jump-kind="juz">Juz</button>
+        <button type="button" data-jump-kind="word">Word</button>
       </div>
-      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter number" aria-label="Number to jump to">
+      <input type="number" class="jump-input" inputmode="numeric" min="1" max="604" placeholder="Enter page number" aria-label="Enter page number">
       <button type="button" class="jump-go">Go</button>
     </div>
-    <div class="jump-hint">Page 1–604 · Surah 1–114 · Juz 1–30</div>
+    <div class="word-search" hidden>
+      <input type="text" class="word-search-input" dir="rtl" lang="ar" inputmode="text" autocomplete="off" placeholder="اكتب كلمة قرآنية" aria-label="Arabic Quran word" pattern="[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\u064B-\\u065F\\u0670\\u06D6-\\u06ED ]+">
+      <button type="button" class="word-search-go">Search</button>
+    </div>
+    <div class="word-search-results" aria-live="polite"></div>
+    <div class="jump-hint">Page 1–604</div>
     <div class="jump-err" aria-live="polite"></div>
   </div>
   <div class="index-panel" id="juzIdxContinuePanel" role="tabpanel" hidden="">
@@ -9370,15 +9380,11 @@ function showIndexPanel(prefix, which){
 }
 function doIndexJump(prefix){
   var jumpPanel = document.getElementById(prefix+'JumpPanel'); if(!jumpPanel) return;
-  var kind = jumpPanel.dataset.jumpKind || 'page';
   var inp = jumpPanel.querySelector('.jump-input'), err = jumpPanel.querySelector('.jump-err');
-  var max = (kind==='page' ? 604 : kind==='surah' ? 114 : 30);
-  var n = parseInt(inp ? inp.value : '', 10);
-  if(!n || n < 1 || n > max){ if(err) err.textContent = 'Please enter a ' + kind + ' number between 1 and ' + max + '.'; if(inp) inp.focus(); return; }
+  var n = parseInt(inp ? inp.value : '', 10), max = 604;
+  if(!n || n < 1 || n > max){ if(err) err.textContent = 'Please enter a page number between 1 and 604.'; if(inp) inp.focus(); return; }
   if(err) err.textContent = '';
-  if(kind==='page'){ openViewer('read',{hideFullscreen:true}); loadReaderPage(n); }
-  else if(kind==='surah'){ openSurahInReader(n); }
-  else { openJuzInReader(n); }
+  openViewer('read',{hideFullscreen:true}); loadReaderPage(n);
 }
 // ONE delegated handler for every Jump/Continue control on both indexes.
 // No per-element listeners, no dataset.wired flag — nothing for a
@@ -9386,6 +9392,7 @@ function doIndexJump(prefix){
 var __indexTabsDelegated = false;
 function wireAllIndexJumpContinue(){
   refreshContinueCard('surahIdx'); refreshContinueCard('juzIdx');
+  ['surahIdx','juzIdx'].forEach(function(p){var el=document.getElementById(p+'JumpPanel');if(el&&!el.dataset.jumpKind)el.dataset.jumpKind='page';});
   if(__indexTabsDelegated) return;
   __indexTabsDelegated = true;
   document.addEventListener('click', function(e){
@@ -9397,18 +9404,33 @@ function wireAllIndexJumpContinue(){
       panel.dataset.jumpKind = segBtn.dataset.jumpKind || 'page';
       panel.querySelectorAll('.jump-seg button').forEach(function(x){ x.classList.toggle('active', x===segBtn); });
       var inp = panel.querySelector('.jump-input'), kind = panel.dataset.jumpKind;
-      if(inp){ inp.max = (kind==='page' ? 604 : kind==='surah' ? 114 : 30); inp.placeholder = 'Enter ' + kind + ' number'; inp.setAttribute('aria-label', 'Enter ' + kind + ' number'); }
+      var wordBox = panel.querySelector('.word-search');
+      if(wordBox) wordBox.hidden = kind !== 'word';
+      if(inp){ inp.hidden = kind === 'word'; inp.max = 604; inp.min = 1; inp.placeholder = 'Enter page number'; inp.setAttribute('aria-label', 'Enter page number'); }
+      var go = panel.querySelector('.jump-go'); if(go) go.hidden = kind === 'word';
       var err = panel.querySelector('.jump-err'); if(err) err.textContent = '';
+      var results = panel.querySelector('.word-search-results'); if(results) results.textContent = '';
       return;
     }
+    var wordGo = e.target.closest && e.target.closest('.word-search-go');
+    if(wordGo){ var wpre=indexPrefixFromEl(wordGo); if(wpre) searchQuranWord(wpre); return; }
     var go = e.target.closest && e.target.closest('.jump-go');
     if(go){ var pre2 = indexPrefixFromEl(go); if(pre2) doIndexJump(pre2); return; }
     var resume = e.target.closest && e.target.closest('.continue-btn');
     if(resume){ var last = getLastReaderPage(); if(!last) return; openViewer('read',{hideFullscreen:true}); loadReaderPage(last.page); return; }
   });
   // Enter key inside the number field
+  document.addEventListener('input', function(e){
+    var wordInput=e.target.closest && e.target.closest('.word-search-input');
+    if(wordInput){
+      var clean=normalizeArabicSearchWord(wordInput.value);
+      if(clean!==wordInput.value) wordInput.value=clean;
+    }
+  });
   document.addEventListener('keydown', function(e){
     if(e.key!=='Enter') return;
+    var wordInp = e.target.closest && e.target.closest('.word-search-input');
+    if(wordInp){ e.preventDefault(); var wp = indexPrefixFromEl(wordInp); if(wp) searchQuranWord(wp); return; }
     var inp = e.target.closest && e.target.closest('.jump-input');
     if(!inp) return;
     e.preventDefault();
@@ -9420,6 +9442,54 @@ document.addEventListener('visibilitychange', function(){ if(document.hidden){ t
 // Wire as soon as the DOM is ready, not only when a tile is tapped.
 if(document.readyState==='loading'){ document.addEventListener('DOMContentLoaded', wireAllIndexJumpContinue); } else { wireAllIndexJumpContinue(); }
 
+
+function normalizeArabicSearchWord(value){
+  return String(value||'').replace(/[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\s]/g,'').trim().replace(/\s+/g,' ');
+}
+async function searchQuranWord(prefix){
+  var panel=document.getElementById(prefix+'JumpPanel'); if(!panel) return;
+  var input=panel.querySelector('.word-search-input'), results=panel.querySelector('.word-search-results');
+  var query=normalizeArabicSearchWord(input&&input.value);
+  if(!query){ if(results) results.textContent='Type an Arabic Quranic word to search.'; input&&input.focus(); return; }
+  if(results) results.textContent='Searching…';
+  try{
+    var url=QURAN_API_V4+'/search?q='+encodeURIComponent(query)+'&size=100&language=ar';
+    var response=await fetchWithTimeout(url,FETCH_TIMEOUT_MS);
+    if(!response.ok) throw new Error('Search request failed');
+    var data=await response.json();
+    var hits=(data.search&&data.search.results)||(data.results)||[];
+    if(!Array.isArray(hits)) hits=[];
+    if(!hits.length){ results.textContent='No matching Quranic words found.'; return; }
+    var chapters=await ensureChapters();
+    results.textContent='';
+    hits.forEach(function(hit){
+      var key=String(hit.verse_key||hit.verseKey||'');
+      var parts=key.split(':'); var surah=Number(hit.chapter_id||parts[0]), ayah=Number(hit.verse_number||parts[1]);
+      var page=Number(hit.page_number||hit.page||0);
+      if(!page && key) page=Number(hit.page_number);
+      if(!surah||!ayah) return;
+      var chapter=chapters.find(function(c){return Number(c.number)===surah;});
+      var name=chapter?(chapter.englishName||chapter.name):('Surah '+surah);
+      var btn=document.createElement('button'); btn.type='button'; btn.className='word-result';
+      var ar=document.createElement('span'); ar.className='word-ar'; ar.textContent=hit.text||query;
+      var loc=document.createElement('span'); loc.className='word-location'; loc.textContent=name+' · Ayah '+ayah;
+      btn.append(ar,loc);
+      btn.addEventListener('click',async function(){
+        var targetPage=page;
+        if(!(targetPage>=1&&targetPage<=604)&&key){
+          try{
+            var vr=await fetchWithTimeout(QURAN_API_V4+'/verses/by_key/'+encodeURIComponent(key)+'?fields='+READER_EDITION,FETCH_TIMEOUT_MS);
+            if(vr.ok){var vj=await vr.json();var vv=vj.verse||((vj.verses||[])[0]);targetPage=Number(vv&&(vv.page_number||vv.page));}
+          }catch(_){}
+        }
+        if(targetPage>=1&&targetPage<=604){openViewer('read',{hideFullscreen:true});loadReaderPage(targetPage);}
+        else if(results) results.textContent='Could not locate the page for this word.';
+      });
+      results.appendChild(btn);
+    });
+    if(!results.children.length) results.textContent='No matching Quranic words found.';
+  }catch(e){ if(results) results.textContent='Could not search Quranic words. Check your connection and try again.'; }
+}
 async function renderSurahIndex(){
   surahIndexList.innerHTML = '<div class="loading">Loading…</div>';
   try{
