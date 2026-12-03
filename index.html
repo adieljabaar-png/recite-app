@@ -5832,7 +5832,7 @@ const paceSamples = [];
 /* Tajweed-only pace estimator. Web Speech does not expose word timestamps, so
    these are ASR-event-based estimates, never acoustic measurements. */
 const TJ_PACE_WINDOW_MS = 90000;
-const TJ_PACE_MIN_SAMPLES = 5;
+const TJ_PACE_MIN_SAMPLES = 3;
 const TJ_PACE_MIN_EVENT_GAP_MS = 180;
 const TJ_PACE_MAX_EVENT_GAP_MS = 5000;
 let tjAsrLastEventAt = 0;
@@ -5843,7 +5843,7 @@ const tjPaceSamples = [];
 /* For a non-final Madd word B, measure from B's ASR observation to the
    observation of the next word C. Web Speech has no word-level timestamps;
    same-batch words share an observation time and are deliberately not graded. */
-let pendingMaddBoundary = null;
+var tjt = { seq: 0, evt: null, last: null, pendingEnd: null, endTimer: null, tails: [] };
 function beginTajweedAsrEvent(){
   const now = performance.now();
   const gap = tjAsrLastEventAt ? now - tjAsrLastEventAt : null;
@@ -5891,7 +5891,7 @@ function getTajweedPaceMsPerLetter(){
   return middle.reduce((sum, x) => sum + x, 0) / middle.length;
 }
 function resetTajweedPaceEstimate(){
-  tjAsrLastEventAt = 0; tjAsrCurrentEventAt = 0; tjAsrEventElapsedMs = null; tjAsrBatchTaken = false; tjPaceSamples.length = 0; pendingMaddBoundary = null;
+  tjAsrLastEventAt = 0; tjAsrCurrentEventAt = 0; tjAsrEventElapsedMs = null; tjAsrBatchTaken = false; tjPaceSamples.length = 0; tjtReset();
 }
 
 function recordPaceSample(voicedMs, letterCount){
@@ -6566,113 +6566,164 @@ function detectAcousticGlottalAttack(prevAudio, curAudio){
 
 function checkHamzatWasl(){ return true; }
 
-function maddBoundaryRequirementMs(w, pace){
-  const letters = Math.max(1, String(w && w.norm || '').length);
-  const baseWordMs = pace * letters;
-  const kind = w && w.tjRules && w.tjRules.madd || 'normal';
-  const next = words[words.indexOf(w) + 1];
-  const isAyahFinal = !next || next.verse !== w.verse;
-  // Final-ayah Madd uses the user's fixed +250 ms rule. Other Madd types
-  // retain their configured Madd extension and the existing +600 ms increase.
-  const extensionMs = isAyahFinal ? END_OF_AYAH_MADD_MIN_MS : pace * (MADD_COUNTS[kind] || 2) + 600;
-  return { requiredMs: baseWordMs + extensionMs, isAyahFinal, extensionMs };
-}
-function recordMaddBoundaryObservation(idx, observedAt){
-  if (!Number.isFinite(observedAt) || idx < 0 || idx >= words.length) return;
-  const w = words[idx];
-  if (!w) return;
-  const prev = pendingMaddBoundary;
-  if (prev && idx === prev.idx + 1 && words[idx].verse === words[prev.idx].verse){
-    const elapsedMs = observedAt - prev.startedAt;
-    const pace = getTajweedPaceMsPerLetter();
-    if (pace !== null && elapsedMs > 0 && elapsedMs <= TJ_PACE_MAX_EVENT_GAP_MS){
-      const req = maddBoundaryRequirementMs(words[prev.idx], pace);
-      const toleranceMs = Math.max(100, req.requiredMs * 0.18);
-      if (elapsedMs + toleranceMs < req.requiredMs){
-        markStrict1Warning(words[prev.idx], 'pace-duration-madd-' + (words[prev.idx].tjRules.madd || 'normal'),
-          'ASR boundary estimate: word-to-next-word interval about ' + Math.round(elapsedMs) + ' ms; expected about ' + Math.round(req.requiredMs) + ' ms for Madd (approximate ASR timing).');
-      }
-    }
-    pendingMaddBoundary = null;
-  } else if (prev && idx > prev.idx + 1){
-    // A missed intervening token makes the boundary ambiguous; don't grade it.
-    pendingMaddBoundary = null;
-  }
-  if (w.tjRules && w.tjRules.madd && idx + 1 < words.length && words[idx + 1].verse === w.verse){
-    pendingMaddBoundary = { idx, startedAt: observedAt };
-  } else {
-    pendingMaddBoundary = null;
-  }
-}
+/* ====================================================================
+   Tajweed ASR WORD TIMER  (Madd, Ghunnah, Ikhfa, Iqlab, Idghaam-ghunnah)
+   --------------------------------------------------------------------
+   Web Speech gives no word timestamps, so a word is stamped the moment it
+   is first committed from an ASR event. A word's span = the time from its
+   stamp to the stamp of the NEXT word (timer starts when the word starts,
+   ends when the next word starts). Words delivered in one ASR event share
+   one stamp: that event's time marks the start of its LAST word, so each
+   event measures the whole range [previous event's last word .. this
+   event's last word - 1]. A single-word range is the exact per-word span;
+   a longer range is a batch, checked in total and only ever yellow.
+   Expected span = reciter pace (ms per audible letter, learned from
+   ordinary words) x letters + Madd / nasal-hold extension.
+   The last word of an ayah has no next word in the ayah, so it must simply
+   last END_OF_AYAH_MADD_MIN_MS (250 ms) longer than usual. Its span is
+   measured to the last ASR event, and the normal ASR end-delay is learned
+   from ayah-final words that carry no Madd. */
+const TJT_MIN_SPAN_MS = 100, TJT_MAX_SPAN_MS = 5000, TJT_MAX_RANGE_WORDS = 8;
+const TJT_END_TIMEOUT_MS = 2200;
+const TJT_MADD_MIN_COUNT = { normal: 2, permissible: 2, obligatory: 4, necessary: 6 };
 
-function checkTajweedPaceDuration(idx, estimatedMs){
-  const w = words[idx];
-  if (!w || !w.tjRules || typeof estimatedMs !== 'number' || !Number.isFinite(estimatedMs)) return;
-  const rules = w.tjRules;
-  const hasMadd = !!rules.madd;
-  const hasNasalHold = !!(rules.hasGhunnahContext || rules.ghunnahType);
-  if (!hasMadd && !hasNasalHold){
-    recordTajweedPaceEstimate(estimatedMs, w);
+function tjtReset(){
+  tjt.seq = 0; tjt.evt = null; tjt.last = null; tjt.pendingEnd = null; tjt.tails = [];
+  if (tjt.endTimer){ clearTimeout(tjt.endTimer); tjt.endTimer = null; }
+}
+function tjtAudibleLetters(w){
+  const s = (w && w.tjRules && w.tjRules.normNoSilent) || (w && w.norm) || '';
+  return Math.max(1, String(s).length);
+}
+function tjtHasNasal(w){ const r = w && w.tjRules; return !!(r && (r.hasGhunnahContext || r.ghunnahType)); }
+function tjtIsOrdinary(w){ const r = w && w.tjRules; return !(r && r.madd) && !tjtHasNasal(w); }
+function tjtIsAyahFinal(i){ const w = words[i], n = words[i + 1]; return !!w && (!n || n.verse !== w.verse); }
+/* Extra time this word needs on top of an ordinary word of the same length.
+   The Madd letter already counts as one letter in the base, so a Madd of N
+   counts adds (N - 1) paces. Ayah-final Madd is simply +250 ms. */
+function tjtExtensionMs(w, pace, atAyahEnd){
+  const r = (w && w.tjRules) || {};
+  let ext = 0;
+  if (r.madd) ext += atAyahEnd ? END_OF_AYAH_MADD_MIN_MS
+                               : pace * Math.max(0, (TJT_MADD_MIN_COUNT[r.madd] || 2) - 1);
+  if (tjtHasNasal(w)) ext += pace * GHUNNAH_HARAKAT * GHUNNAH_TOLERANCE;
+  return ext;
+}
+function recordTajweedPaceSample(ms, letters){
+  if (!isFinite(ms) || letters < 2) return;
+  const per = ms / letters;
+  if (per < 25 || per > 900) return;
+  const now = performance.now();
+  tjPaceSamples.push({ msPerLetter: per, ts: now });
+  const cutoff = now - TJ_PACE_WINDOW_MS;
+  while (tjPaceSamples.length && tjPaceSamples[0].ts < cutoff) tjPaceSamples.shift();
+}
+function tjtFlag(w, red, detail, mode){
+  const r = w.tjRules || {};
+  let kind;
+  if (r.madd) kind = 'madd-' + r.madd + (mode === 'end' ? '-end' : mode === 'batch' ? '-batch' : '-timing');
+  else kind = 'ghunnah-length-' + (r.ghunnahType || 'ghunnah') + (mode === 'batch' ? '-batch' : '');
+  /* Madd may be marked red (incorrect); nasal holds are yellow only because
+     their extra length is about the size of ASR timing jitter. */
+  if (red && r.madd) markStrict1Error(w, kind, detail);
+  else markStrict1Warning(w, kind, detail);
+}
+function tjTimerBeginEvent(snap){
+  if (followOnly || !coachTajweedReady){ tjt.evt = null; return; }
+  if (tjt.evt) tjTimerEndEvent();
+  if (tjt.endTimer){ clearTimeout(tjt.endTimer); tjt.endTimer = null; }
+  const res = (snap && snap.results) || [];
+  tjt.evt = {
+    seq: ++tjt.seq,
+    t: (snap && Number.isFinite(snap.observedAt)) ? snap.observedAt : performance.now(),
+    lastIdx: -1,
+    hasInterim: res.some(r => r && !r.isFinal)
+  };
+}
+function tjTimerNote(i){
+  if (!tjt.evt || !(i >= 0)) return;
+  if (i > tjt.evt.lastIdx) tjt.evt.lastIdx = i;
+}
+function tjtArmEndTimer(){
+  if (tjt.endTimer) clearTimeout(tjt.endTimer);
+  tjt.endTimer = setTimeout(function(){ tjt.endTimer = null; tjtEvalAyahEnd(); }, TJT_END_TIMEOUT_MS);
+}
+function tjTimerEndEvent(){
+  const ev = tjt.evt; tjt.evt = null;
+  if (!ev) return;
+  const pe = tjt.pendingEnd;
+  if (ev.lastIdx < 0){
+    if (pe){ pe.lastEventAt = ev.t; tjtArmEndTimer(); }
     return;
   }
-  const pace = getTajweedPaceMsPerLetter();
-  if (pace === null) return; // calibrate from the reciter's ordinary words first
-  const letters = Math.max(1, String(w.norm || '').length);
-  const baseWordMs = pace * letters;
-  const next = words[idx + 1];
-  const isAyahFinal = !next || next.verse !== w.verse;
-  const toleranceMsFor = required => Math.max(100, required * 0.18);
-  if (hasMadd && isAyahFinal){
-    const requiredMs = baseWordMs + END_OF_AYAH_MADD_MIN_MS;
-    if (estimatedMs + toleranceMsFor(requiredMs) < requiredMs){
-      markStrict1Warning(w, 'pace-duration-madd-' + rules.madd,
-        'Pace-based estimate: about ' + Math.round(estimatedMs) + ' ms; expected about ' + Math.round(requiredMs) + ' ms for Madd' + (isAyahFinal ? ' at the end of the ayah' : '') + ' (estimate only; ASR timing is approximate).');
-    }
+  if (pe && ev.lastIdx > pe.idx) tjtEvalAyahEnd();
+  const cur = ev.lastIdx, prev = tjt.last;
+  if (!prev || cur < prev.idx){
+    tjt.last = { idx: cur, t: ev.t };
+  } else if (cur > prev.idx){
+    tjtEvalRange(prev.idx, cur - 1, ev.t - prev.t);
+    tjt.last = { idx: cur, t: ev.t };
   }
-  if (hasNasalHold){
-    const extraMs = pace * GHUNNAH_HARAKAT * GHUNNAH_TOLERANCE;
-    const requiredMs = baseWordMs + extraMs;
-    const type = rules.ghunnahType || 'ghunnah';
-    const label = type === 'ikhfa' ? 'Ikhfa' : type === 'idghaam_ghunnah' ? 'Idghaam with ghunnah' : type === 'iqlab' ? 'Iqlab' : 'Ghunnah';
-    if (estimatedMs + toleranceMsFor(requiredMs) < requiredMs){
-      markStrict1Warning(w, 'pace-duration-ghunnah-' + type,
-        'Pace-based estimate: about ' + Math.round(estimatedMs) + ' ms; expected about ' + Math.round(requiredMs) + ' ms for ' + label + ' (estimate only; ASR timing is approximate).');
-    }
+  /* The ayah's last word: its end is the last ASR event before the next ayah. */
+  if (tjtIsAyahFinal(cur) && ev.hasInterim && tjt.last && tjt.last.idx === cur){
+    tjt.pendingEnd = { idx: cur, t: ev.t, lastEventAt: ev.t };
+    tjtArmEndTimer();
   }
 }
-
-function checkRuleAwareAudibleLetters(w, heard){
-  if (!w || !w.tjRules || !Array.isArray(w.tjRules.audibleRuleSpans) || !heard) return;
-  const target = String(w.norm || '');
-  const heardText = normArCached(heard);
-  if (!target || !heardText) return;
-  const countOf = (s, ch) => (s.match(new RegExp(ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
-  const labelFor = rule => ({
-    'tj-madda_normal':'Madd (normal)', 'tj-madda_permissible':'Madd (permissible)',
-    'tj-madda_obligatory':'Madd (obligatory)', 'tj-madda_necessary':'Madd (necessary)',
-    'tj-ghunnah':'Ghunnah', 'tj-ikhfa':'Ikhfa', 'tj-iqlab':'Iqlab',
-    'tj-idghaam_ghunnah':'Idghaam with ghunnah', 'tj-idghaam_no_ghunnah':'Idghaam without ghunnah',
-    'tj-qalqalah':'Qalqalah', 'tj-laam_shamsiyah':'Laam Shamsiyyah'
-  }[rule] || rule.replace(/^tj-/, '').replace(/_/g, ' '));
-  const findings = [];
-  for (const span of w.tjRules.audibleRuleSpans){
-    if (!span || !span.text) continue;
-    for (const ch of span.text){
-      if (!/[\u0621-\u064A]/.test(ch)) continue;
-      /* Only report a missing annotated letter when its count in the recognized
-         token is lower than in the expected word. This is a conservative
-         transcript indication, not proof of a pronunciation defect. */
-      if (countOf(target, ch) > countOf(heardText, ch)){
-        const rule = (span.rules || [])[0] || 'tajweed-rule';
-        const label = labelFor(rule);
-        if (!findings.some(x => x.ch === ch && x.label === label)) findings.push({ch, label});
-      }
-    }
+function tjtEvalRange(from, to, spanMs){
+  if (!(spanMs >= TJT_MIN_SPAN_MS && spanMs <= TJT_MAX_SPAN_MS)) return;
+  if (to < from || to - from + 1 > TJT_MAX_RANGE_WORDS) return;
+  const first = words[from];
+  if (!first || tjtIsAyahFinal(to)) return;           /* ayah end handled separately */
+  let letters = 0, ordinaryOnly = true; const ext = [];
+  for (let k = from; k <= to; k++){
+    const w = words[k];
+    if (!w || w.verse !== first.verse || w.isMuqattaat) return;
+    letters += tjtAudibleLetters(w);
+    if (!tjtIsOrdinary(w)){ ordinaryOnly = false; ext.push(k); }
   }
-  findings.slice(0, 2).forEach(f => {
-    markStrict1Warning(w, 'missing-rule-letter-' + f.ch + '-' + f.label.replace(/[^a-z0-9]+/gi,'-'),
-      'ASR did not recognize annotated audible letter ' + f.ch + ' for ' + f.label + '. Transcript indication only; check the recitation.');
-  });
+  if (ordinaryOnly){ recordTajweedPaceSample(spanMs, letters); return; }
+  const pace = getTajweedPaceMsPerLetter();
+  if (pace === null) return;                           /* learn the reciter's pace first */
+  let required = 0;
+  for (let k = from; k <= to; k++) required += tjtAudibleLetters(words[k]) * pace + tjtExtensionMs(words[k], pace, false);
+  const tol = Math.max(130, required * 0.15);
+  const shortfall = required - spanMs - tol;
+  if (shortfall <= 0) return;
+  const single = (from === to);
+  const red = single && shortfall > 0.9 * pace;        /* roughly a whole count missing */
+  const detail = 'Timed from this word to the next: about ' + Math.round(spanMs) + ' ms; expected about ' +
+    Math.round(required) + ' ms at your pace (approximate ASR timing).';
+  ext.forEach(k => tjtFlag(words[k], red, detail, single ? 'timing' : 'batch'));
+}
+function tjtEvalAyahEnd(){
+  const pe = tjt.pendingEnd; tjt.pendingEnd = null;
+  if (tjt.endTimer){ clearTimeout(tjt.endTimer); tjt.endTimer = null; }
+  if (!pe) return;
+  const w = words[pe.idx];
+  if (!w || w.isMuqattaat) return;
+  const span = pe.lastEventAt - pe.t;
+  if (!(span > 0 && span <= 8000)) return;
+  const pace = getTajweedPaceMsPerLetter();
+  if (pace === null) return;
+  const base = tjtAudibleLetters(w) * pace;
+  if (tjtIsOrdinary(w)){                               /* learn this device's normal ASR end-delay */
+    tjt.tails.push(span - base);
+    if (tjt.tails.length > 9) tjt.tails.shift();
+    return;
+  }
+  let tail = 0;
+  if (tjt.tails.length >= 2){
+    const a = tjt.tails.slice().sort((x, y) => x - y);
+    tail = Math.max(0, a[Math.floor(a.length / 2)]);
+  }
+  const required = base + tail + tjtExtensionMs(w, pace, true);
+  const tol = Math.max(110, required * 0.12);
+  const shortfall = required - span - tol;
+  if (shortfall <= 0) return;
+  const red = shortfall > 0.5 * pace;
+  tjtFlag(w, red, 'End of ayah: about ' + Math.round(span) + ' ms; expected about ' + Math.round(required) +
+    ' ms (usual length +' + END_OF_AYAH_MADD_MIN_MS + ' ms) (approximate ASR timing).', 'end');
 }
 
 function runStrict1Checks(idx, heard, opts){
@@ -6683,10 +6734,6 @@ function runStrict1Checks(idx, heard, opts){
   const recognized = String(heard || '').replace(TASHKEEL, '');
   w._lastHeard = recognized;
   if(!recognized || !w.norm) return;
-  checkRuleAwareAudibleLetters(w, recognized);
-  if (!opts.skipTiming && Number.isFinite(opts.asrObservedAt)){
-    recordMaddBoundaryObservation(idx, opts.asrObservedAt);
-  }
   if(STRICT_FEATURES.emphatics() && recognized !== w.norm){
     const violations = emphaticViolation(recognized, w.norm);
     if(violations.length){
@@ -6698,11 +6745,8 @@ function runStrict1Checks(idx, heard, opts){
         'ASR heard ' + v.heard + ' where ' + v.expected + ' was expected; transcript-only indication.');
     }
   }
-  /* Pace-based duration estimates are Tajweed-only. They use ASR event timing
-     and a rolling per-letter baseline from ordinary words; no audio capture. */
-  if (opts.allowPaceTiming && typeof opts.estimatedDurationMs === 'number' && Number.isFinite(opts.estimatedDurationMs)){
-    checkTajweedPaceDuration(idx, opts.estimatedDurationMs);
-  }
+  /* Madd / Ghunnah duration is timed centrally by the Tajweed word timer
+     (tjTimerBeginEvent / tjTimerNote / tjTimerEndEvent), not here. */
   /* ASR can verify text/letter substitutions. Duration feedback below is an
      ASR-event pace estimate, not an acoustic measurement. */
   lastDirectCommitIdx = idx;
@@ -6926,6 +6970,7 @@ async function processSpeechQueue() {
 async function runSpeechResultProcessing(snap) {
   if (!snap || fsPaused || micPaused || !wantMic) return;
   beginTajweedAsrEvent();
+  tjTimerBeginEvent(snap);
   lastResultAt = performance.now();
   sessionHadResult = true;
   MIC_DIAG.asrResultCount++;
@@ -7087,6 +7132,7 @@ async function runSpeechResultProcessing(snap) {
       if (statusHint && tail) statusHint.textContent = '… ' + tail;
     }
   }
+  tjTimerEndEvent();
   if (speechRecognition && Math.abs(ptr - (speechRecognition.__lastPhrasePtr || 0)) >= 24) {
     buildPhraseObjects(speechRecognition);
   }
@@ -7497,10 +7543,8 @@ async function gradeFull(tokens, startIdx){
   let used = 0;
   const outerBatchCtx = batchTimingCtx;
   batchTimingCtx = { startTime: lastDirectCommitAt, cumulativeRequired: 0, contributions: [], wordCount: 0 };
-  const tajweedPaceBatch = takeTajweedAsrBatchTiming(tokens, start);
   try{
     for(let ti = start; ti < tokens.length; ti++){
-      const estimatedWordDurationMs = nextTajweedEstimatedWordMs(tajweedPaceBatch);
       const rawTok = tokens[ti];
       const heard  = normArCached(rawTok);
       if(!heard){ used++; continue; }
@@ -7560,7 +7604,7 @@ async function gradeFull(tokens, startIdx){
         /* FIX 6b — emphatic check now runs inside runStrict1Checks; removed duplicate here */
         const seg = null;
         commitCorrect(ptr, seg);
-        runStrict1Checks(ptr, heard, { timingReliable: false, allowPaceTiming: true, estimatedDurationMs: estimatedWordDurationMs, asrObservedAt: snap.observedAt, rawHeard: rawTok });
+        runStrict1Checks(ptr, heard, { timingReliable: false, rawHeard: rawTok });
         advancePast(1);
         pendingHeard.length = 0; consecutiveReds = 0;
         noteFollowProgress();
@@ -8596,6 +8640,7 @@ function commitCorrect(i, seg){
   const warned = w.el.classList.contains('warned');
   const baseCls = (hideText && followOnly) ? 'w revealed' : 'w correct';
   w.el.className = baseCls + (warned ? ' warned' : '');
+  if(!followOnly) tjTimerNote(i);
   maybeExplainRules(w);
 }
 function commitManyCorrect(start, end, seg){
@@ -8607,7 +8652,7 @@ function commitManyCorrect(start, end, seg){
     const warned = words[i].el.classList.contains('warned');
     words[i].el.className = baseCls + (warned ? ' warned' : '');
   }
-  if(stop > start) maybeExplainRules(words[stop - 1]);
+  if(stop > start){ if(!followOnly) tjTimerNote(stop - 1); maybeExplainRules(words[stop - 1]); }
 }
 function markSkippedWord(i){
   if(followOnly) return;
@@ -12590,8 +12635,8 @@ function openCoachInfoModal(){
     '<div class="feature"><h3><span class="fnum">3</span> 🎵 Tajweed mode (error feedback)</h3><ul>' +
       '<li><b>Tajweed</b> highlights mispronunciations as you recite, so you can practise and improve.</li>' +
       '<li>On a mispronounced word the coach <b>marks the word red</b>, then <b>keeps following</b> the reciter.</li>' +
-      '<li><b>ASR checks:</b> recognised word order, letter substitutions, missing annotated audible rule letters, and rule-context text checks where the transcript can support them. Madd and nasal-hold timing use approximate ASR-event pace estimates, not acoustic measurements.</li>' +
-      '<li><b>Limits:</b> ASR cannot directly verify makhraj, nasal resonance, Qalqalah echo, or exact acoustic duration. Silent-letter annotations are excluded from missing-letter checks. Unclear recognition may cause false flags or missed errors.</li>' +
+      '<li><b>ASR checks:</b> recognised word order, letter substitutions, and rule-context text checks where the transcript can support them. Madd, Ghunnah, Ikhfa, Iqlab and Idghaam-with-ghunnah lengths are timed from when each word is first recognised, against the reciter\'s own pace (the end of an ayah must be about 250 ms longer). These timings are approximate, not acoustic measurements.</li>' +
+      '<li><b>Limits:</b> ASR cannot directly verify makhraj, nasal resonance, Qalqalah echo, or exact acoustic duration. Unclear recognition may cause false flags or missed errors.</li>' +
       '<li style="color:var(--warn);font-weight:600;margin-top:8px">⚠️ <b>Guidance only:</b> Tajweed mode is <b>not certified or authoritative</b>. It is a practice aid, not a verdict on whether your recitation is correct. Background noise, your microphone and speech recognition can cause missed or wrong flags. Always have your recitation checked by a qualified teacher.</li>' +
     '</ul></div>' +
     '<div class="feature"><h3><span class="fnum">4</span> 🙈 Hide text &amp; Reveal text</h3><ul>' +
