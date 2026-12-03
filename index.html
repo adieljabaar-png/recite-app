@@ -2284,53 +2284,6 @@ body.light-mode .toggle.mode-pill[data-mode="tajweed"].active{
 .w[title] { cursor: help; }
 .w[title]:active { filter: brightness(1.25); }
 body.light-mode .w[title]:active { filter: brightness(0.85); }
-#tajweedStatusChip{
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  font-weight: 700;
-  letter-spacing: .01em;
-  transition: color .2s, border-color .2s, background .2s;
-}
-#tajweedStatusChip .tj-status-dot{
-  display: inline-block;
-  width: 0.3788rem; height: 0.3788rem;
-  border-radius: 50%;
-  background: currentColor;
-  flex-shrink: 0;
-}
-#tajweedStatusChip.tj-status-loading{
-  color: var(--muted);
-  border-color: var(--line);
-  background: rgba(255,255,255,.04);
-}
-#tajweedStatusChip.tj-status-loading .tj-status-dot{
-  animation: pulse 1.2s infinite;
-}
-#tajweedStatusChip.tj-status-ready{
-  color: var(--good);
-  border-color: rgba(47,208,122,.55);
-  background: rgba(47,208,122,.10);
-}
-#tajweedStatusChip.tj-status-error{
-  color: var(--warn);
-  border-color: rgba(255,176,32,.60);
-  background: rgba(255,176,32,.10);
-}
-body.light-mode #tajweedStatusChip.tj-status-loading{
-  background: rgba(0,0,0,.03);
-  border-color: rgba(0,0,0,.10);
-}
-body.light-mode #tajweedStatusChip.tj-status-ready{
-  color: #1f9a5a;
-  border-color: rgba(31,154,90,.55);
-  background: rgba(31,154,90,.10);
-}
-body.light-mode #tajweedStatusChip.tj-status-error{
-  color: #7a5500;
-  border-color: rgba(198,138,0,.60);
-  background: rgba(198,138,0,.10);
-}
 #aiBlockOverlay { display: none; }
 html.ai-blocked body > *:not(#aiBlockOverlay) { display: none !important; }
 html.ai-blocked #aiBlockOverlay {
@@ -3191,7 +3144,6 @@ body.light-mode .share-arabic{color:#1a2233;}
   </div>
 </div>
     <button class="toggle ondevice-chip" id="onDeviceChip" type="button" hidden=""></button>
-    <span class="toggle" id="tajweedStatusChip" hidden="" role="status" aria-live="polite" aria-atomic="true"></span>
     <label class="toggle hide-text" id="hideTextChip">
       <input type="checkbox" id="chkHideText"> Hide text
     </label>
@@ -5838,30 +5790,7 @@ function removeTajweedColorsFromCoach(){
    engine (typical when the phone gives the mic to speech recognition), so rule
    results are transcript-only estimates and must not be read as verified. */
 function noteAcousticMode(){}
-function updateTajweedStatusChip(){
-  const chip = document.getElementById('tajweedStatusChip');
-  if(!chip) return;
-  if(followOnly){ chip.hidden = true; return; }
-  chip.hidden = false;
-  if(coachTajweedDegraded){
-    chip.className = 'toggle tj-status-error';
-    chip.innerHTML = '<span class="tj-status-dot"></span>Annotations incomplete';
-    chip.title = 'Some Quranic Tajweed annotations are unavailable.';
-    chip.setAttribute('aria-label','Tajweed annotations incomplete');
-    return;
-  }
-  if(!coachTajweedReady){
-    chip.className = 'toggle tj-status-loading';
-    chip.innerHTML = '<span class="tj-status-dot"></span>Loading rules…';
-    chip.title = 'Loading Quranic rule annotations.';
-    chip.setAttribute('aria-label','Loading Tajweed annotations');
-    return;
-  }
-  chip.className = 'toggle tj-status-ready';
-  chip.innerHTML = '<span class="tj-status-dot"></span>ASR-only checks';
-  chip.title = 'ASR checks word and letter matches. Madd and nasal-hold duration use approximate pace-based estimates; nasal resonance and Qalqalah echo are not measured.';
-  chip.setAttribute('aria-label','ASR-only Tajweed text checks');
-}
+function updateTajweedStatusChip(){}
 
 let _rmsSupportedCached = null;
 function isRmsSupported(){
@@ -5889,7 +5818,7 @@ function showTajweedMicFailedModal(){ updateTajweedStatusChip(); }
 const MADD_MIN_DELTA_MS = { normal: 170, permissible: 360, obligatory: 360, necessary: 570 };
 const MADD_MIN_HARAKAT  = { normal: 1.6, permissible: 3.4, obligatory: 3.4, necessary: 5.2 };
 const MADD_MAX_HARAKAT  = { normal: 2.3, permissible: 5.4, obligatory: 5.4, necessary: 6.5 };
-const END_OF_AYAH_MADD_MIN_MS = 450;
+const END_OF_AYAH_MADD_MIN_MS = 250;
 const MADD_COUNTS                = { normal: 2, permissible: 4, obligatory: 4, necessary: 6 };
 const PACE_WINDOW_MS             = 90000;
 const PACE_MIN_SAMPLES           = 6;
@@ -5911,6 +5840,10 @@ let tjAsrCurrentEventAt = 0;
 let tjAsrEventElapsedMs = null;
 let tjAsrBatchTaken = false;
 const tjPaceSamples = [];
+/* For a non-final Madd word B, measure from B's ASR observation to the
+   observation of the next word C. Web Speech has no word-level timestamps;
+   same-batch words share an observation time and are deliberately not graded. */
+let pendingMaddBoundary = null;
 function beginTajweedAsrEvent(){
   const now = performance.now();
   const gap = tjAsrLastEventAt ? now - tjAsrLastEventAt : null;
@@ -5958,7 +5891,7 @@ function getTajweedPaceMsPerLetter(){
   return middle.reduce((sum, x) => sum + x, 0) / middle.length;
 }
 function resetTajweedPaceEstimate(){
-  tjAsrLastEventAt = 0; tjAsrCurrentEventAt = 0; tjAsrEventElapsedMs = null; tjAsrBatchTaken = false; tjPaceSamples.length = 0;
+  tjAsrLastEventAt = 0; tjAsrCurrentEventAt = 0; tjAsrEventElapsedMs = null; tjAsrBatchTaken = false; tjPaceSamples.length = 0; pendingMaddBoundary = null;
 }
 
 function recordPaceSample(voicedMs, letterCount){
@@ -5988,10 +5921,10 @@ function maddRequiredMs(kind){
   const T_mora = getBaseMsPerLetter();
   if (T_mora !== null){
     const mult = MADD_MIN_HARAKAT[kind] || MADD_MIN_HARAKAT.normal;
-    return Math.round(T_mora * mult) + 200;
+    return Math.round(T_mora * mult) + 600;
   }
   const base = MADD_MIN_DELTA_MS[kind] || 0;
-  return Math.round(base * paceScale()) + 200;
+  return Math.round(base * paceScale()) + 600;
 }
 function maddMaxMs(kind){
   const T_mora = getBaseMsPerLetter();
@@ -6229,10 +6162,25 @@ function parseTajweedWordRules(decoratedHtml){
     madd: null, ghunnahLetters: [], silentLetters: [],
     hasGhunnah: false, hasSilent: false, ghunnahType: null, hasGhunnahContext: false,
     normNoSilent: null, laamShamsiyyahPositions: [], hamWasl: false,
-    silentPositionsInNorm: [], allRules: [],
+    silentPositionsInNorm: [], audibleRuleSpans: [], allRules: [],
     hasIdghaamNoGhunnah: false, idghaamNoGhunnahLetters: []
   };
   if (!decoratedHtml) return rules;
+  /* Collect letter-bearing Tajweed spans for transcript checks. Explicitly
+     exclude silent-letter spans and hamzat al-wasl, whose onset is not expected
+     when joined in recitation. */
+  const audibleSpanRe = /<span\b([^>]*)>([\s\S]*?)<\/span>/g;
+  let asm;
+  while ((asm = audibleSpanRe.exec(decoratedHtml)) !== null){
+    const cls = (asm[1].match(/class=[\"']([^\"']*)[\"']/i) || [,''])[1];
+    const names = cls.split(/\s+/).filter(Boolean).filter(c => c.startsWith('tj-'));
+    if (!names.length || names.includes('tj-silent') || names.includes('tj-ham_wasl')) continue;
+    const text = asm[2].replace(/<[^>]*>/g, '');
+    const normalized = normArCached(text);
+    if (!normalized) continue;
+    const ruleNames = names.filter(c => c !== 'tj-silent' && c !== 'tj-ham_wasl');
+    rules.audibleRuleSpans.push({ text: normalized, rules: ruleNames });
+  }
   if (decoratedHtml.indexOf('tj-madda_necessary') !== -1) rules.madd = 'necessary';
   else if (decoratedHtml.indexOf('tj-madda_obligatory') !== -1) rules.madd = 'obligatory';
   else if (decoratedHtml.indexOf('tj-madda_permissible') !== -1) rules.madd = 'permissible';
@@ -6618,9 +6566,48 @@ function detectAcousticGlottalAttack(prevAudio, curAudio){
 
 function checkHamzatWasl(){ return true; }
 
+function maddBoundaryRequirementMs(w, pace){
+  const letters = Math.max(1, String(w && w.norm || '').length);
+  const baseWordMs = pace * letters;
+  const kind = w && w.tjRules && w.tjRules.madd || 'normal';
+  const next = words[words.indexOf(w) + 1];
+  const isAyahFinal = !next || next.verse !== w.verse;
+  // Final-ayah Madd uses the user's fixed +250 ms rule. Other Madd types
+  // retain their configured Madd extension and the existing +600 ms increase.
+  const extensionMs = isAyahFinal ? END_OF_AYAH_MADD_MIN_MS : pace * (MADD_COUNTS[kind] || 2) + 600;
+  return { requiredMs: baseWordMs + extensionMs, isAyahFinal, extensionMs };
+}
+function recordMaddBoundaryObservation(idx, observedAt){
+  if (!Number.isFinite(observedAt) || idx < 0 || idx >= words.length) return;
+  const w = words[idx];
+  if (!w) return;
+  const prev = pendingMaddBoundary;
+  if (prev && idx === prev.idx + 1 && words[idx].verse === words[prev.idx].verse){
+    const elapsedMs = observedAt - prev.startedAt;
+    const pace = getTajweedPaceMsPerLetter();
+    if (pace !== null && elapsedMs > 0 && elapsedMs <= TJ_PACE_MAX_EVENT_GAP_MS){
+      const req = maddBoundaryRequirementMs(words[prev.idx], pace);
+      const toleranceMs = Math.max(100, req.requiredMs * 0.18);
+      if (elapsedMs + toleranceMs < req.requiredMs){
+        markStrict1Warning(words[prev.idx], 'pace-duration-madd-' + (words[prev.idx].tjRules.madd || 'normal'),
+          'ASR boundary estimate: word-to-next-word interval about ' + Math.round(elapsedMs) + ' ms; expected about ' + Math.round(req.requiredMs) + ' ms for Madd (approximate ASR timing).');
+      }
+    }
+    pendingMaddBoundary = null;
+  } else if (prev && idx > prev.idx + 1){
+    // A missed intervening token makes the boundary ambiguous; don't grade it.
+    pendingMaddBoundary = null;
+  }
+  if (w.tjRules && w.tjRules.madd && idx + 1 < words.length && words[idx + 1].verse === w.verse){
+    pendingMaddBoundary = { idx, startedAt: observedAt };
+  } else {
+    pendingMaddBoundary = null;
+  }
+}
+
 function checkTajweedPaceDuration(idx, estimatedMs){
   const w = words[idx];
-  if (!w || !w.tjRules || !isFinite(estimatedMs)) return;
+  if (!w || !w.tjRules || typeof estimatedMs !== 'number' || !Number.isFinite(estimatedMs)) return;
   const rules = w.tjRules;
   const hasMadd = !!rules.madd;
   const hasNasalHold = !!(rules.hasGhunnahContext || rules.ghunnahType);
@@ -6635,9 +6622,8 @@ function checkTajweedPaceDuration(idx, estimatedMs){
   const next = words[idx + 1];
   const isAyahFinal = !next || next.verse !== w.verse;
   const toleranceMsFor = required => Math.max(100, required * 0.18);
-  if (hasMadd){
-    const extraMs = isAyahFinal ? END_OF_AYAH_MADD_MIN_MS : pace * (MADD_COUNTS[rules.madd] || 2);
-    const requiredMs = baseWordMs + extraMs + 200;
+  if (hasMadd && isAyahFinal){
+    const requiredMs = baseWordMs + END_OF_AYAH_MADD_MIN_MS;
     if (estimatedMs + toleranceMsFor(requiredMs) < requiredMs){
       markStrict1Warning(w, 'pace-duration-madd-' + rules.madd,
         'Pace-based estimate: about ' + Math.round(estimatedMs) + ' ms; expected about ' + Math.round(requiredMs) + ' ms for Madd' + (isAyahFinal ? ' at the end of the ayah' : '') + ' (estimate only; ASR timing is approximate).');
@@ -6655,6 +6641,40 @@ function checkTajweedPaceDuration(idx, estimatedMs){
   }
 }
 
+function checkRuleAwareAudibleLetters(w, heard){
+  if (!w || !w.tjRules || !Array.isArray(w.tjRules.audibleRuleSpans) || !heard) return;
+  const target = String(w.norm || '');
+  const heardText = normArCached(heard);
+  if (!target || !heardText) return;
+  const countOf = (s, ch) => (s.match(new RegExp(ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+  const labelFor = rule => ({
+    'tj-madda_normal':'Madd (normal)', 'tj-madda_permissible':'Madd (permissible)',
+    'tj-madda_obligatory':'Madd (obligatory)', 'tj-madda_necessary':'Madd (necessary)',
+    'tj-ghunnah':'Ghunnah', 'tj-ikhfa':'Ikhfa', 'tj-iqlab':'Iqlab',
+    'tj-idghaam_ghunnah':'Idghaam with ghunnah', 'tj-idghaam_no_ghunnah':'Idghaam without ghunnah',
+    'tj-qalqalah':'Qalqalah', 'tj-laam_shamsiyah':'Laam Shamsiyyah'
+  }[rule] || rule.replace(/^tj-/, '').replace(/_/g, ' '));
+  const findings = [];
+  for (const span of w.tjRules.audibleRuleSpans){
+    if (!span || !span.text) continue;
+    for (const ch of span.text){
+      if (!/[\u0621-\u064A]/.test(ch)) continue;
+      /* Only report a missing annotated letter when its count in the recognized
+         token is lower than in the expected word. This is a conservative
+         transcript indication, not proof of a pronunciation defect. */
+      if (countOf(target, ch) > countOf(heardText, ch)){
+        const rule = (span.rules || [])[0] || 'tajweed-rule';
+        const label = labelFor(rule);
+        if (!findings.some(x => x.ch === ch && x.label === label)) findings.push({ch, label});
+      }
+    }
+  }
+  findings.slice(0, 2).forEach(f => {
+    markStrict1Warning(w, 'missing-rule-letter-' + f.ch + '-' + f.label.replace(/[^a-z0-9]+/gi,'-'),
+      'ASR did not recognize annotated audible letter ' + f.ch + ' for ' + f.label + '. Transcript indication only; check the recitation.');
+  });
+}
+
 function runStrict1Checks(idx, heard, opts){
   opts = opts || {};
   if(followOnly || !coachTajweedReady) return;
@@ -6663,6 +6683,10 @@ function runStrict1Checks(idx, heard, opts){
   const recognized = String(heard || '').replace(TASHKEEL, '');
   w._lastHeard = recognized;
   if(!recognized || !w.norm) return;
+  checkRuleAwareAudibleLetters(w, recognized);
+  if (!opts.skipTiming && Number.isFinite(opts.asrObservedAt)){
+    recordMaddBoundaryObservation(idx, opts.asrObservedAt);
+  }
   if(STRICT_FEATURES.emphatics() && recognized !== w.norm){
     const violations = emphaticViolation(recognized, w.norm);
     if(violations.length){
@@ -6676,7 +6700,7 @@ function runStrict1Checks(idx, heard, opts){
   }
   /* Pace-based duration estimates are Tajweed-only. They use ASR event timing
      and a rolling per-letter baseline from ordinary words; no audio capture. */
-  if (opts.allowPaceTiming && isFinite(opts.estimatedDurationMs)){
+  if (opts.allowPaceTiming && typeof opts.estimatedDurationMs === 'number' && Number.isFinite(opts.estimatedDurationMs)){
     checkTajweedPaceDuration(idx, opts.estimatedDurationMs);
   }
   /* ASR can verify text/letter substitutions. Duration feedback below is an
@@ -6862,7 +6886,7 @@ function scheduleSpeechResult(event) {
     if (result.isFinal) hasFinal = true;
   }
   if (!snapshot.length) return;
-  const snap = { resultIndex: event.resultIndex, results: snapshot };
+  const snap = { resultIndex: event.resultIndex, results: snapshot, observedAt: performance.now() };
   if (hasFinal) {
     if (pendingSpeechEvent) { speechQueue.push(pendingSpeechEvent); pendingSpeechEvent = null; }
     if (speechResultTimer) { clearTimeout(speechResultTimer); speechResultTimer = null; }
@@ -7519,7 +7543,7 @@ async function gradeFull(tokens, startIdx){
         /* FIX 6b — emphatic check now runs inside runStrict1Checks; removed duplicate here */
         const seg = null;
         commitCorrect(ptr, seg);
-        runStrict1Checks(ptr, heard, { timingReliable: false, allowPaceTiming: true, estimatedDurationMs: estimatedWordDurationMs, rawHeard: rawTok });
+        runStrict1Checks(ptr, heard, { timingReliable: false, allowPaceTiming: true, estimatedDurationMs: estimatedWordDurationMs, asrObservedAt: snap.observedAt, rawHeard: rawTok });
         advancePast(1);
         pendingHeard.length = 0; consecutiveReds = 0;
         noteFollowProgress();
@@ -8239,7 +8263,7 @@ function setRecitationMode(modeName){
     removeTajweedColorsFromCoach();
     updateTajweedStatusChip();
   } else {
-    addFeedback('🎵 <b>Tajweed</b> mode — ASR-only text checks. Acoustic Tajweed qualities are not measured.', false, true);
+    addFeedback('🎵 <b>Tajweed</b> mode — recognized-text checks. Acoustic Tajweed qualities are not measured.', false, true);
     applyTajweedColorsToCoach();
     updateTajweedStatusChip();
   }
@@ -12359,17 +12383,7 @@ function openCopyrightModal(){
   document.addEventListener('keydown', e => { if(e.key === 'Escape' && document.body.classList.contains('tj-fs-open')){ toggleTajweedFullscreen(); } });
 })();
 
-(function wireTajweedStatusChip(){
-  const chip = document.getElementById('tajweedStatusChip');
-  if(!chip) return;
-  chip.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if(followOnly) return;
-    if(coachTajweedDegraded){ showToast('⚠️ Some Quranic Tajweed annotations are unavailable. Check your connection, then reload.', 5000); }
-    else if(coachTajweedReady){ showToast('✓ ASR-only checks active. Madd and nasal-hold duration use approximate pace-based estimates; acoustic qualities are not measured.', 5000); }
-    else { showToast('⏳ Fetching Tajweed annotations from Quran.com…', 3000); }
-  });
-})();
+
 function urlBase64ToUint8Array(base64String){
   const padding = '='.repeat((4 - base64String.length % 4) % 4);
   const base64  = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -12558,9 +12572,8 @@ function openCoachInfoModal(){
     '<div class="feature"><h3><span class="fnum">3</span> 🎵 Tajweed mode (error feedback)</h3><ul>' +
       '<li><b>Tajweed</b> highlights mispronunciations as you recite, so you can practise and improve.</li>' +
       '<li>On a mispronounced word the coach <b>marks the word red</b>, then <b>keeps following</b> the reciter.</li>' +
-      '<li><b>ASR can check:</b> recognised word order and certain letter substitutions, including emphatic-letter contrasts where speech recognition distinguishes them. Madd and nasal-hold duration use a pace-based estimate from ASR result timing; this is approximate, not an acoustic measurement. Qalqalah echo and other sound qualities are not verified.</li>' +
-      '<li><b>ASR-only limitation:</b> feedback is based on recognised text and letter matches. Madd and Ghunnah/Ikhfa duration may receive approximate pace-based timing feedback after the speaker pace is calibrated. Nasal resonance, echo/bounce, and glottal sound qualities are not measured or graded.</li>' +
-      '<li><b>Status chip:</b> shows when Quranic annotations are loaded and ASR-only text checks are active.</li>' +
+      '<li><b>ASR checks:</b> recognised word order, letter substitutions, missing annotated audible rule letters, and rule-context text checks where the transcript can support them. Madd and nasal-hold timing use approximate ASR-event pace estimates, not acoustic measurements.</li>' +
+      '<li><b>Limits:</b> ASR cannot directly verify makhraj, nasal resonance, Qalqalah echo, or exact acoustic duration. Silent-letter annotations are excluded from missing-letter checks. Unclear recognition may cause false flags or missed errors.</li>' +
       '<li style="color:var(--warn);font-weight:600;margin-top:8px">⚠️ <b>Guidance only:</b> Tajweed mode is <b>not certified or authoritative</b>. It is a practice aid, not a verdict on whether your recitation is correct. Background noise, your microphone and speech recognition can cause missed or wrong flags. Always have your recitation checked by a qualified teacher.</li>' +
     '</ul></div>' +
     '<div class="feature"><h3><span class="fnum">4</span> 🙈 Hide text &amp; Reveal text</h3><ul>' +
