@@ -2816,9 +2816,6 @@ body.light-mode .share-arabic{color:#1a2233;}
         <button class="home-menu-item" id="homeMenuNotify" type="button" role="menuitem">
           <span class="hmi-ico">🔔</span><span>Enable notifications</span>
         </button>
-        <button class="home-menu-item" id="homeMenuMicTest" type="button" role="menuitem">
-          <span class="hmi-ico">🎤</span><span>Test microphone</span>
-        </button>
         <button class="home-menu-item" id="homeMenuAbout" type="button" role="menuitem">
           <span class="hmi-ico">ℹ️</span><span>About app</span>
         </button>
@@ -5171,293 +5168,13 @@ async function ensureChaptersLocalized(lang) {
   return chaptersLocalCache[lang];
 }
 
-const rmsAnalyser = (function(){
-  const samples = [];
-  const MAX_AGE_MS = 8000;
-  const SAMPLE_MS  = 30;
-  const SEG_OPEN_RATIO  = 1.5;
-  const SEG_CLOSE_RATIO = 0.8;
-  const SEG_CLOSE_HOLD  = 3;
-  const SEG_GAP_MS      = 60;
-  let MIN_RMS = 0.010;
-  const bandNoiseFloor = new Float32Array(6);
-  let _calibrated = false;
-  let running = false, ctx = null, ctxOwned = false, source = null, analyser = null,
-      timeBuf = null, freqBuf = null, timer = null;
-  let _lastCalibrationAt = 0;
-  /* Shared, monotonic ASR↔RMS assignment cursor. A segment may be assigned
-     to at most one recognised word; the acoustic checks never reuse the
-     newest segment for a later token. */
-  let _lastAssignedSegmentEnd = -Infinity;
-
-  function calibrateMinRms(){
-    if (samples.length < 60) return;
-    const now = performance.now();
-    if (now - _lastCalibrationAt < 4000) return;
-    _lastCalibrationAt = now;
-    const recent = samples.slice(-120);
-    const sorted = recent.map(s => s.rms).sort((a, b) => a - b);
-    const noiseFloor = sorted[Math.floor(sorted.length * 0.2)];
-    const target = Math.max(0.008, Math.min(0.050, noiseFloor * 3));
-    MIN_RMS = MIN_RMS * 0.7 + target * 0.3;
-  }
-  function calibrateBandNoise(){
-    if (samples.length < 100) return;
-    const recent = samples.slice(-150);
-    const sorted = recent.slice().sort((a, b) => a.rms - b.rms);
-    const quiet = sorted.slice(0, Math.floor(sorted.length * 0.3));
-    if (!quiet.length) return;
-    for (let b = 0; b < 6; b++){
-      let sum = 0;
-      for (let i = 0; i < quiet.length; i++) sum += (quiet[i].bands[b] || 0);
-      bandNoiseFloor[b] = sum / quiet.length;
-    }
-    _calibrated = true;
-  }
-  function computeBands(dbBuf){
-    const N = dbBuf.length;
-    const nyq = (ctx ? ctx.sampleRate : 44100) / 2;
-    const binHz = nyq / N;
-    const edges = [0, 250, 400, 1000, 2000, 4000, 8000];
-    const bands = [0, 0, 0, 0, 0, 0];
-    let totalLin = 0, weighted = 0;
-    for (let i = 0; i < N; i++){
-      const hz = i * binHz;
-      const db = dbBuf[i];
-      const lin = db < -100 ? 0 : Math.pow(10, db / 20);
-      for (let b = 0; b < 6; b++){
-        if (hz >= edges[b] && hz < edges[b+1]){ bands[b] += lin; break; }
-      }
-      totalLin += lin;
-      weighted += lin * hz;
-    }
-    const centroid = totalLin > 1e-9 ? weighted / totalLin : 0;
-    let logSum = 0, nValid = 0;
-    for (let b = 0; b < 6; b++){
-      if (bands[b] > 1e-9){ logSum += Math.log(bands[b]); nValid++; }
-    }
-    const geoMean = nValid > 0 ? Math.exp(logSum / nValid) : 0;
-    const arithMean = bands.reduce((a, b) => a + b, 0) / 6 + 1e-12;
-    const flatness = arithMean > 0 ? geoMean / arithMean : 0;
-    return { bands, centroid, flatness };
-  }
-  function computeHarmonicity(tb){
-    const N = tb.length;
-    const sr = ctx ? ctx.sampleRate : 44100;
-    const decim = 4;
-    const D = Math.floor(N / decim);
-    if (D < 8) return 0;
-    const ds = new Float32Array(D);
-    for (let i = 0; i < D; i++) ds[i] = tb[i * decim];
-    const srD = sr / decim;
-    const lagMin = Math.max(1, Math.floor(srD / 400));
-    const lagMax = Math.min(D - 1, Math.floor(srD / 80));
-    if (lagMax <= lagMin) return 0;
-    let r0 = 0;
-    for (let i = 0; i < D; i++) r0 += ds[i] * ds[i];
-    if (r0 < 1e-9) return 0;
-    let best = 0;
-    for (let lag = lagMin; lag <= lagMax; lag++){
-      let r = 0;
-      for (let i = 0; i < D - lag; i++) r += ds[i] * ds[i + lag];
-      if (r > best) best = r;
-    }
-    return Math.min(1, best / r0);
-  }
-  function loop(){
-    if (!running || !analyser) return;
-    try{
-      analyser.getFloatTimeDomainData(timeBuf);
-      analyser.getFloatFrequencyData(freqBuf);
-      let sum = 0;
-      for (let i = 0; i < timeBuf.length; i++) sum += timeBuf[i] * timeBuf[i];
-      const rms = Math.sqrt(sum / timeBuf.length);
-      const now = performance.now();
-      const b = computeBands(freqBuf);
-      const harm = computeHarmonicity(timeBuf);
-      samples.push({ t: now, rms, bands: b.bands, centroid: b.centroid, flatness: b.flatness, harmonicity: harm });
-      const cutoff = now - MAX_AGE_MS;
-      while (samples.length && samples[0].t < cutoff) samples.shift();
-      calibrateMinRms();
-      calibrateBandNoise();
-    }catch(_){}
-    timer = setTimeout(loop, SAMPLE_MS);
-  }
-  function start(stream){
-    if (running) return true;
-    _lastAssignedSegmentEnd = -Infinity;
-    if (!stream) return false;
-    try{
-      const shared = window.__sharedAudioCtx;
-      if (shared && shared.state === 'running'){ ctx = shared; ctxOwned = false; }
-      else {
-        try {
-          ctx = new (window.AudioContext || window.webkitAudioContext)();
-          ctxOwned = true;
-          try { if (ctx.state === 'suspended') { ctx.resume().catch(() => {}); } } catch(_) {}
-        } catch (e) { ctx = null; return false; }
-      }
-      source   = ctx.createMediaStreamSource(stream);
-      analyser = ctx.createAnalyser();
-      analyser.fftSize = 2048;
-      analyser.smoothingTimeConstant = 0;
-      source.connect(analyser);
-      timeBuf = new Float32Array(analyser.fftSize);
-      freqBuf = new Float32Array(analyser.frequencyBinCount);
-      running = true;
-      loop();
-      return true;
-    }catch(e){
-      if (ctxOwned && ctx){ try{ ctx.close(); }catch(_){} }
-      ctx = null; source = null; analyser = null; timeBuf = null; freqBuf = null;
-      ctxOwned = false; running = false;
-      return false;
-    }
-  }
-  function stop(){
-    running = false;
-    _lastAssignedSegmentEnd = -Infinity;
-    if (timer){ clearTimeout(timer); timer = null; }
-    if (source){ try{ source.disconnect(); }catch(_){} source = null; }
-    if (analyser){ try{ analyser.disconnect(); }catch(_){} analyser = null; }
-    if (ctxOwned && ctx){ try{ ctx.close(); }catch(_){} }
-    ctx = null; ctxOwned = false;
-    samples.length = 0;
-  }
-  function voiceDurationMs(t0, t1){
-    if (!(t1 > t0)) return 0;
-    let ms = 0;
-    for (let i = 0; i < samples.length; i++){
-      const s = samples[i];
-      if (s.t >= t0 && s.t <= t1 && s.rms >= MIN_RMS) ms += SAMPLE_MS;
-    }
-    return ms;
-  }
-  function hasSignal(){
-    if (!running) return false;
-    const n = samples.length;
-    if (n < 10) return false;
-    const from = Math.max(0, n - 100);
-    let maxRms = 0;
-    for (let i = from; i < n; i++) if (samples[i].rms > maxRms) maxRms = samples[i].rms;
-    return maxRms >= MIN_RMS * 0.8;
-  }
-  function samplesIn(t0, t1){
-    if (!(t1 > t0)) return [];
-    const out = [];
-    for (let i = 0; i < samples.length; i++){
-      const s = samples[i];
-      if (s.t >= t0 && s.t <= t1) out.push(s);
-    }
-    return out;
-  }
-  function segments(t0, t1){
-    if (!(t1 > t0)) return [];
-    const list = samplesIn(t0, t1);
-    if (!list.length) return [];
-    const openT = MIN_RMS * SEG_OPEN_RATIO;
-    const closeT = MIN_RMS * SEG_CLOSE_RATIO;
-    const out = [];
-    let cur = null, closeCnt = 0;
-    for (let i = 0; i < list.length; i++){
-      const s = list[i];
-      if (!cur){
-        if (s.rms >= openT){ cur = { start: s.t, end: s.t, peakRms: s.rms }; closeCnt = 0; }
-      } else {
-        if (s.rms >= closeT){ cur.end = s.t; if (s.rms > cur.peakRms) cur.peakRms = s.rms; closeCnt = 0; }
-        else { closeCnt++; if (closeCnt >= SEG_CLOSE_HOLD){ out.push(cur); cur = null; closeCnt = 0; } }
-      }
-    }
-    if (cur) out.push(cur);
-    const merged = [];
-    for (let i = 0; i < out.length; i++){
-      const seg = out[i];
-      if (merged.length && seg.start - merged[merged.length-1].end < SEG_GAP_MS){
-        merged[merged.length-1].end = seg.end;
-        merged[merged.length-1].peakRms = Math.max(merged[merged.length-1].peakRms, seg.peakRms);
-      } else {
-        merged.push({ start: seg.start, end: seg.end, peakRms: seg.peakRms });
-      }
-    }
-    for (let i = 0; i < merged.length; i++) merged[i].durationMs = merged[i].end - merged[i].start;
-    return merged;
-  }
-  function segmentEndingBefore(t){
-    if (!samples.length || !Number.isFinite(t)) return null;
-    /* Consume the oldest complete, not-yet-assigned speech segment. Using
-       the latest segment paired delayed ASR words with later audio; this
-       ordered cursor preserves stream order and prevents segment reuse. */
-    const segs = segments(0, t);
-    for (let i = 0; i < segs.length; i++){
-      const seg = segs[i];
-      if (!seg || !Number.isFinite(seg.start) || !Number.isFinite(seg.end)) continue;
-      if (seg.end <= _lastAssignedSegmentEnd) continue;
-      if (seg.end > t) continue;
-      _lastAssignedSegmentEnd = seg.end;
-      return { ...seg, assigned: true, alignment: 'ordered-rms-segment' };
-    }
-    return null;
-  }
-  function vowelRun(t0, t1){
-    if (!(t1 > t0)) return { durationMs: 0 };
-    const list = samplesIn(t0, t1);
-    if (!list.length) return { durationMs: 0 };
-    const threshold = MIN_RMS * 1.3;
-    /* Real timestamps, not a fixed 30 ms per sample: phone timers drift and
-       throttle, which used to undercount long vowels. A gap > 100 ms between
-       two voiced samples means audio was lost, so the run restarts. */
-    let best = 0, runStart = -1, lastT = -1;
-    for (let i = 0; i < list.length; i++){
-      const s = list[i];
-      if (s.rms > threshold && s.harmonicity > 0.5){
-        if (runStart < 0 || s.t - lastT > 100) runStart = s.t;
-        lastT = s.t;
-        const d = (s.t - runStart) + SAMPLE_MS;
-        if (d > best) best = d;
-      } else {
-        runStart = -1;
-      }
-    }
-    return { durationMs: best };
-  }
-  function nasalRatio(t0, t1){
-    const list = samplesIn(t0, t1);
-    if (!list.length) return 0;
-    let sum = 0, n = 0;
-    for (let i = 0; i < list.length; i++){
-      const s = list[i];
-      if (s.rms < MIN_RMS * 1.2) continue;
-      const low = s.bands[1];
-      const tot = s.bands[0] + s.bands[1] + s.bands[2] + s.bands[3] + s.bands[4] + s.bands[5] + 1e-9;
-      if (tot > 0){ sum += low / tot; n++; }
-    }
-    return n > 0 ? sum / n : 0;
-  }
-  function onsetCentroid(t0, ms){
-    const list = samplesIn(t0, t0 + ms);
-    if (!list.length) return 0;
-    let sum = 0;
-    for (let i = 0; i < list.length; i++) sum += list[i].centroid;
-    return sum / list.length;
-  }
-  function meanCentroid(t0, t1){
-    const list = samplesIn(t0, t1);
-    if (!list.length) return 0;
-    let sum = 0;
-    for (let i = 0; i < list.length; i++) sum += list[i].centroid;
-    return sum / list.length;
-  }
-  return {
-    start, stop, voiceDurationMs, hasSignal,
-    samplesIn, segments, segmentEndingBefore, vowelRun, nasalRatio,
-    onsetCentroid, meanCentroid,
-    bandNoiseFloor: () => bandNoiseFloor,
-    isCalibrated: () => _calibrated,
-    minRms: () => MIN_RMS,
-    isRunning: () => running,
-    sampleCount: () => samples.length
-  };
-})();
+const rmsAnalyser = Object.freeze({
+  start: () => false, stop: () => {}, voiceDurationMs: () => 0, hasSignal: () => false,
+  samplesIn: () => [], segments: () => [], segmentEndingBefore: () => null,
+  vowelRun: () => ({durationMs:0}), nasalRatio: () => 0, onsetCentroid: () => 0,
+  meanCentroid: () => 0, bandNoiseFloor: () => new Float32Array(6),
+  isCalibrated: () => false, minRms: () => 0, isRunning: () => false, sampleCount: () => 0
+});
 
 function recPush(newToks){
   if(!newToks || !newToks.length) return;
@@ -6115,75 +5832,35 @@ function removeTajweedColorsFromCoach(){
   coachTajweedApplied = false;
 }
 
-var _acousticMode = null;        // null | 'full' | 'transcript'
-var _acousticMissStreak = 0;
+
 /* Called after every Tajweed word check. Three consecutive words with no usable
    microphone segment mean the waveform stream is silent or not reaching the
    engine (typical when the phone gives the mic to speech recognition), so rule
    results are transcript-only estimates and must not be read as verified. */
-function noteAcousticMode(available){
-  if (available){
-    _acousticMissStreak = 0;
-    if (_acousticMode !== 'full'){ _acousticMode = 'full'; try{ updateTajweedStatusChip(); }catch(_){} }
-    return;
-  }
-  _acousticMissStreak++;
-  if (_acousticMissStreak >= 3 && _acousticMode !== 'transcript'){
-    _acousticMode = 'transcript';
-    try{ updateTajweedStatusChip(); }catch(_){}
-    addFeedback('ℹ️ <b>No microphone audio is reaching the Tajweed engine</b> (the phone may have given the mic to speech recognition). Madd, Ghunnah, Qalqalah and the other timing/sound rules are <b>transcript estimates only — not verified</b>.', false, true);
-  }
-}
+function noteAcousticMode(){}
 function updateTajweedStatusChip(){
   const chip = document.getElementById('tajweedStatusChip');
   if(!chip) return;
   if(followOnly){ chip.hidden = true; return; }
   chip.hidden = false;
-  const liveTrack = !!(micStream && micStream.getAudioTracks &&
-    micStream.getAudioTracks().some(t => t.readyState === 'live' && t.enabled));
-  const acousticReady = !!(liveTrack && rmsAnalyser.isRunning() && rmsAnalyser.sampleCount() > 3);
-  if(coachTajweedMicFailed){
-    chip.className = 'toggle tj-status-error';
-    chip.innerHTML = '<span class="tj-status-dot"></span>Mic unavailable';
-    chip.title = 'The 12 Tajweed categories are loaded, but microphone waveform access is unavailable. Acoustic checks cannot be performed on this device until microphone permission and getUserMedia work.';
-    chip.setAttribute('aria-label', 'Tajweed acoustic checks unavailable — microphone access failed');
-    return;
-  }
   if(coachTajweedDegraded){
     chip.className = 'toggle tj-status-error';
     chip.innerHTML = '<span class="tj-status-dot"></span>Annotations incomplete';
-    chip.title = 'Quran Tajweed annotations could not be fully aligned. Some words may not have rule metadata, so all 12 categories cannot be guaranteed for this surah.';
-    chip.setAttribute('aria-label', 'Tajweed annotations incomplete');
+    chip.title = 'Some Quranic Tajweed annotations are unavailable.';
+    chip.setAttribute('aria-label','Tajweed annotations incomplete');
     return;
   }
   if(!coachTajweedReady){
     chip.className = 'toggle tj-status-loading';
     chip.innerHTML = '<span class="tj-status-dot"></span>Loading rules…';
-    chip.title = 'Fetching and aligning Tajweed annotations for the selected Quran text.';
-    chip.setAttribute('aria-label', 'Loading Tajweed rule checks');
+    chip.title = 'Loading Quranic rule annotations.';
+    chip.setAttribute('aria-label','Loading Tajweed annotations');
     return;
   }
-  if(acousticReady && wantMic && _acousticMode === 'transcript'){
-    chip.className = 'toggle tj-status-error';
-    chip.innerHTML = '<span class="tj-status-dot"></span>Transcript only · mic silent';
-    chip.title = 'The microphone stream is open but no usable audio is reaching the waveform analyser (often because speech recognition holds the mic). Madd, Ghunnah, Qalqalah and other sound rules are transcript estimates and are NOT verified.';
-    chip.setAttribute('aria-label', 'Tajweed running in transcript-only mode; acoustic rules not verified');
-  } else if(acousticReady){
-    chip.className = 'toggle tj-status-ready';
-    chip.innerHTML = '<span class="tj-status-dot"></span>12 rules · mic clues';
-    chip.title = 'All 12 annotated Tajweed categories are available. ASR aligns words with Quran text and the microphone supplies word-level RMS/spectral clues. Acoustic checks are provisional estimates, not phoneme-level Tajweed certification; uncertain findings are shown as yellow warnings for teacher/listener review.';
-    chip.setAttribute('aria-label', '12 annotated Tajweed categories available with provisional microphone evidence');
-  } else if(wantMic){
-    chip.className = 'toggle tj-status-error';
-    chip.innerHTML = '<span class="tj-status-dot"></span>ASR only · audio unavailable';
-    chip.title = 'ASR is listening, but a live getUserMedia/RMS stream is not available. Word alignment and limited transcript checks can continue; waveform-dependent Tajweed checks are not verified.';
-    chip.setAttribute('aria-label', 'ASR active but microphone waveform analysis unavailable');
-  } else {
-    chip.className = 'toggle tj-status-loading';
-    chip.innerHTML = '<span class="tj-status-dot"></span>12 rules · start mic';
-    chip.title = 'The 12 Tajweed categories are available from Quran annotations where present. Start listening to activate microphone analysis. Acoustic findings remain provisional and may require a teacher/listener review.';
-    chip.setAttribute('aria-label', '12 Tajweed categories loaded; microphone analysis starts with recitation');
-  }
+  chip.className = 'toggle tj-status-ready';
+  chip.innerHTML = '<span class="tj-status-dot"></span>ASR-only checks';
+  chip.title = 'ASR checks word and letter matches. Madd and nasal-hold duration use approximate pace-based estimates; nasal resonance and Qalqalah echo are not measured.';
+  chip.setAttribute('aria-label','ASR-only Tajweed text checks');
 }
 
 let _rmsSupportedCached = null;
@@ -6193,54 +5870,10 @@ function isRmsSupported(){
   return _rmsSupportedCached;
 }
 let _rmsUnavailableNotified = false;
-function notifyRmsUnavailable(){
-  const msg = isRmsSupported()
-    ? '⚠️ Acoustic analysis could not start on this device. Tajweed rule checks will use transcript-only mode.'
-    : '⚠️ This browser does not support acoustic analysis (AudioContext). Tajweed rule checks will use transcript-only mode.';
-  showToast(msg, 6000);
-  addFeedback('ℹ️ ' + msg.replace(/^⚠️ /, ''), false, true);
-  try{ updateTajweedStatusChip(); }catch(_){}
-}
+function notifyRmsUnavailable(){ updateTajweedStatusChip(); }
 let _lastTajweedMicFailedAt = 0;
-function markTajweedMicFailed(){
-  const now = performance.now();
-  coachTajweedMicFailed = true;
-  updateTajweedStatusChip();
-  if(now - _lastTajweedMicFailedAt > 60000){
-    _lastTajweedMicFailedAt = now;
-    showTajweedMicFailedModal();
-  }
-  addFeedback('⚠️ <b>Tajweed rules not ready</b> — the microphone is not reaching the Tajweed engine. Try updating Chrome, checking microphone permissions, or switching to Follow mode.', true);
-}
-function showTajweedMicFailedModal(){
-  if(document.getElementById('tajweedMicFailedBg')) return;
-  const bg = document.createElement('div');
-  bg.className = 'modal-bg';
-  bg.id = 'tajweedMicFailedBg';
-  bg.innerHTML =
-    '<div class="modal"><div class="grabber"></div>' +
-    '<h2>⚠️ Tajweed rules not ready</h2>' +
-    '<div class="errbox">' +
-      'The microphone is not reaching the Tajweed engine on this device. Tajweed rule detection requires ' +
-      '<b>both speech recognition and real-time waveform analysis (RMS)</b> — this browser or device ' +
-      'combination may not support them working together.' +
-    '</div>' +
-    '<div class="okbox"><b>Try these steps:</b><br>' +
-      '• <b>Update Google Chrome</b> to the latest version from the Play Store.<br>' +
-      '• Check <b>Settings → Apps → Chrome → Permissions → Microphone</b> and set it to <b>Allow</b>.<br>' +
-      '• Close other apps that might be using the microphone.<br>' +
-      '• Switch to <b>Follow</b> mode — it uses the same microphone path as the Hifz Test and works on more devices.' +
-    '</div>' +
-    '<p style="font-size:.8rem;color:var(--muted);line-height:1.55">' +
-      'Tajweed acoustic rules (madd, ghunnah, qalqalah) are currently <b>disabled</b>. ' +
-      'Transcript-based checks will continue where possible.' +
-    '</p>' +
-    '<button class="primary" id="tajMicFailedClose">Got it</button></div>';
-  document.body.appendChild(bg);
-  const close = () => bg.remove();
-  bg.addEventListener('click', e => { if(e.target === bg) close(); });
-  bg.querySelector('#tajMicFailedClose').addEventListener('click', close);
-}
+function markTajweedMicFailed(){ coachTajweedMicFailed = false; updateTajweedStatusChip(); }
+function showTajweedMicFailedModal(){ updateTajweedStatusChip(); }
 
 
 
@@ -6266,6 +5899,67 @@ const PACE_SAMPLE_MIN_MS         = 120;
 const PACE_SAMPLE_MAX_MS         = 5000;
 
 const paceSamples = [];
+
+/* Tajweed-only pace estimator. Web Speech does not expose word timestamps, so
+   these are ASR-event-based estimates, never acoustic measurements. */
+const TJ_PACE_WINDOW_MS = 90000;
+const TJ_PACE_MIN_SAMPLES = 5;
+const TJ_PACE_MIN_EVENT_GAP_MS = 180;
+const TJ_PACE_MAX_EVENT_GAP_MS = 5000;
+let tjAsrLastEventAt = 0;
+let tjAsrCurrentEventAt = 0;
+let tjAsrEventElapsedMs = null;
+let tjAsrBatchTaken = false;
+const tjPaceSamples = [];
+function beginTajweedAsrEvent(){
+  const now = performance.now();
+  const gap = tjAsrLastEventAt ? now - tjAsrLastEventAt : null;
+  tjAsrCurrentEventAt = now;
+  tjAsrEventElapsedMs = (gap !== null && gap >= TJ_PACE_MIN_EVENT_GAP_MS && gap <= TJ_PACE_MAX_EVENT_GAP_MS) ? gap : null;
+  tjAsrBatchTaken = false;
+}
+function takeTajweedAsrBatchTiming(tokens, startIdx){
+  if (tjAsrBatchTaken || tjAsrEventElapsedMs === null) return null;
+  tjAsrBatchTaken = true;
+  tjAsrLastEventAt = tjAsrCurrentEventAt;
+  const count = Math.max(0, tokens.length - (startIdx || 0));
+  if (!count) return null;
+  const weights = [];
+  let totalWeight = 0;
+  for (let i = 0; i < count; i++){
+    const w = words[ptr + i];
+    const weight = w ? Math.max(1, String(w.norm || '').length) : 4;
+    weights.push(weight); totalWeight += weight;
+  }
+  return { totalMs: tjAsrEventElapsedMs, weights, totalWeight, cursor: 0 };
+}
+function nextTajweedEstimatedWordMs(batch){
+  if (!batch || batch.cursor >= batch.weights.length || !batch.totalWeight) return null;
+  const weight = batch.weights[batch.cursor++];
+  return batch.totalMs * weight / batch.totalWeight;
+}
+function recordTajweedPaceEstimate(durationMs, word){
+  if (!word || !word.norm || !isFinite(durationMs) || durationMs < 120 || durationMs > 5000) return;
+  const rules = word.tjRules || {};
+  if (rules.madd || rules.hasGhunnahContext || rules.ghunnahType) return;
+  const letters = Math.max(2, String(word.norm).length);
+  const msPerLetter = durationMs / letters;
+  if (msPerLetter < 25 || msPerLetter > 900) return;
+  const now = performance.now();
+  tjPaceSamples.push({ msPerLetter, ts: now });
+  const cutoff = now - TJ_PACE_WINDOW_MS;
+  while (tjPaceSamples.length && tjPaceSamples[0].ts < cutoff) tjPaceSamples.shift();
+}
+function getTajweedPaceMsPerLetter(){
+  if (tjPaceSamples.length < TJ_PACE_MIN_SAMPLES) return null;
+  const a = tjPaceSamples.map(x => x.msPerLetter).sort((x,y) => x-y);
+  const lo = Math.floor(a.length * 0.2), hi = Math.max(lo + 1, Math.ceil(a.length * 0.8));
+  const middle = a.slice(lo, hi);
+  return middle.reduce((sum, x) => sum + x, 0) / middle.length;
+}
+function resetTajweedPaceEstimate(){
+  tjAsrLastEventAt = 0; tjAsrCurrentEventAt = 0; tjAsrEventElapsedMs = null; tjAsrBatchTaken = false; tjPaceSamples.length = 0;
+}
 
 function recordPaceSample(voicedMs, letterCount){
   if (!isFinite(voicedMs) || !isFinite(letterCount)) return;
@@ -6615,46 +6309,9 @@ function maybeExplainRules(w){
   addFeedback('🎵 <b>' + escapeHtml(w.raw.replace(TASHKEEL, '')) + '</b> — ' + escapeHtml(explanation), false, true);
 }
 
-function strict1MaddOk(prevW, deltaMs, requiredOverride){
-  if (!prevW || !prevW.tjRules || !prevW.tjRules.madd || !Number.isFinite(deltaMs)) return true;
-  const need = Number.isFinite(requiredOverride) ? requiredOverride : maddRequiredMs(prevW.tjRules.madd);
-  return deltaMs >= need;
-}
+function strict1MaddOk(){ return true; }
 
-function strict1GhunnahOk(w, heard){
-  if (!w || !w.tjRules || !w.tjRules.hasGhunnahContext) return true;
-  if (!STRICT_FEATURES.ghunnah()) return true;
-  const N = '\u0646', M = '\u0645';
-  const gType = w.tjRules.ghunnahType || 'ghunnah';
-  let textOk = true;
-  if (w.tjRules.ghunnahLetters.length){
-    const required = w.tjRules.ghunnahLetters.join('');
-    for (let i = 0; i < required.length; i++){
-      const ch = required[i];
-      if ((ch === N || ch === M) && heard.indexOf(ch) === -1){ textOk = false; break; }
-    }
-  } else if (gType === 'iqlab'){
-    textOk = heard.indexOf(M) !== -1;
-  } else if (gType === 'ikhfa'){
-    const hasN = w.norm.indexOf(N) !== -1;
-    const hasM = w.norm.indexOf(M) !== -1;
-    if (!hasN && !hasM) textOk = true;
-    else textOk = (hasN && heard.indexOf(N) !== -1) || (hasM && heard.indexOf(M) !== -1);
-  }
-  let spectralOk = true;
-  if (w.audio && rmsAnalyser.isRunning()){
-    const smp = rmsAnalyser.samplesIn(w.audio.start, w.audio.end);
-    spectralOk = nasalPresent(smp);
-  }
-  if (!spectralOk && !textOk){
-    markStrict1Error(w, 'ghunnah-' + gType, 'nasal murmur absent (text + spectrum)');
-    return false;
-  }
-  if (!textOk && spectralOk){
-    markStrict1Warning(w, 'ghunnah-asr', 'ASR missed nasal, spectrum confirms');
-  }
-  return true;
-}
+function strict1GhunnahOk(){ return true; }
 
 function emphaticViolation(heardNorm, targetNorm){
   const viol = [];
@@ -6668,25 +6325,7 @@ function emphaticViolation(heardNorm, targetNorm){
   return viol;
 }
 
-function nasalPresent(samples, th){
-  if (!samples || samples.length < 4) return false;
-  th = th || nasalThresholds();
-  let count = 0, total = 0;
-  const floor      = rmsAnalyser.minRms();
-  const noiseBands = rmsAnalyser.bandNoiseFloor();
-  const hasCal     = rmsAnalyser.isCalibrated();
-  for (let i = 0; i < samples.length; i++){
-    const s = samples[i];
-    if (s.rms < floor * 1.2) continue;
-    total++;
-    const p = sampleNasalParts(s);
-    const noiseFloorLow = hasCal ? (noiseBands[1] || 0) * 3 : 0;
-    if (p.dom > th.dom &&
-        p.oralF1 / (p.nasalBand + 1e-9) < 1.5 &&
-        p.nasalBand > noiseFloorLow) count++;
-  }
-  return total > 3 && count / total > th.frac;
-}
+function nasalPresent(){ return null; }
 
 function countPeaks(samples, threshold, minSepMs){
   if (!samples || !samples.length) return 0;
@@ -6706,231 +6345,27 @@ function countPeaks(samples, threshold, minSepMs){
 const SOLAR_LETTERS = 'تثدذرزسشصضطظلن';
 const QALQALAH_LETTERS = 'قطبجد';
 
-function checkLaamShamsiyyah(w){
-  if (!w || !w.tjRules || !w.tjRules.laamShamsiyyahPositions.length) return true;
-  if (!STRICT_FEATURES.laam()) return true;
-  const seg = w.audio;
-  if (!seg || seg.durationMs < 120) return true;
-  const onsetC = rmsAnalyser.onsetCentroid(seg.start, 60);
-  const overallC = rmsAnalyser.meanCentroid(seg.start, seg.end);
-  if (onsetC > 0 && onsetC < 1500 && overallC > onsetC * 1.6){
-    markStrict1Warning(w, 'silent-laam-shamsiyyah', 'possible solar-laam acoustic cue (onset centroid ' + Math.round(onsetC) + ' Hz); listen to confirm');
-    return false;
-  }
-  return true;
-}
+function checkLaamShamsiyyah(){ return true; }
 
-function checkIkhfa(w, heard, align, nctx){
-  if (!w || !w.tjRules || !STRICT_FEATURES.ghunnah()) return true;
-  const isIkhfa = !!(w.tjRules.ghunnahType === 'ikhfa' ||
-                     (w.tjRules.allRules && w.tjRules.allRules.includes('ikhfa')));
-  if (!isIkhfa) return true;
-  const c = nctx || nasalContext(w, align);
-  if (c.hasAcoustic){
-    const minHoldMs = ghunnahRequiredMs('ikhfa');
-    if (!c.nasal){
-      tjFlag(w, 'ghunnah-ikhfa',
-        'Ikhfa nasalisation was not detected in the microphone spectrum', 'yellow', align);
-    } else if (c.holdMs > 0 && c.holdMs < minHoldMs){
-      tjFlag(w, 'ghunnah-length-ikhfa',
-        'Ikhfa nasal hold ~' + c.holdMs + ' ms < target ' + minHoldMs + ' ms', 'yellow', align);
-    }
-  } else if (heard && w.norm && w.norm.indexOf('ن') !== -1 && heard.indexOf('ن') === -1){
-    tjFlag(w, 'ghunnah-ikhfa',
-      'hidden ن omitted in transcript during Ikhfa (transcript fallback)', 'yellow', align);
-  }
-  return true;
-}
+function checkIkhfa(){ return true; }
 
-function checkExtraSyllable(w, align){
-  if (!w || !w.tjRules || !w.tjRules.hasSilent) return true;
-  if (!STRICT_FEATURES.silent()) return true;
-  if (!w.audio) return true;
-  if (align && align.available && !align.confident) return true; /* unreliable segment */
-  const env = rmsAnalyser.samplesIn(w.audio.start, w.audio.end);
-  const peaks = countProminentPeaks(env, rmsAnalyser.minRms() * 1.5, 80, 0.7);
-  const expected = estimateSyllables(w);
-  if (peaks > expected + 1){
-    tjFlag(w, 'silent-extra-syllable', peaks + ' energy peaks vs expected ' + expected, 'yellow', align);
-  }
-  return true;
-}
+function checkExtraSyllable(){ return true; }
 
-function getDeviceAdaptiveAudioContext(w){
-  const rmsRunning = typeof rmsAnalyser !== 'undefined' && rmsAnalyser.isRunning();
-  const hasSeg = rmsRunning && w && w.audio &&
-    isFinite(w.audio.start) && isFinite(w.audio.end) &&
-    ((Number(w.audio.durationMs) || (w.audio.end - w.audio.start)) >= 35);
-  const samples = hasSeg ? rmsAnalyser.samplesIn(w.audio.start, w.audio.end) : [];
-  const hasSignal = !!(hasSeg && samples && samples.length >= 3 && rmsAnalyser.hasSignal());
-  return { rmsRunning, hasSeg, samples, hasSignal };
-}
-
-/* Synchronous MFA-style alignment verifier (the async runMFAInference returns a
-   Promise, which is always truthy when used in an `if`). */
-function verifyMFAAlignmentSync(w, seg, heard){
-  if (!seg || !w || !heard) return { ok: false, confidence: 0 };
-  const T = getBaseMsPerLetter() || 110;
-  const expectedMs = Math.max(55, w.norm.length * T);
-  const dur = Number(seg.durationMs) || (seg.end - seg.start);
-  const ratio = dur / expectedMs;
-  const durationOk = ratio >= 0.30 && ratio <= 3.10;
-  const L = Math.max(heard.length, w.norm.length);
-  const tol = (w.norm.length <= 3) ? 0 : (toleranceFor(L) + 1);
-  const dist = lev(heard, w.norm);
-  let normOk = heard === w.norm || dist <= tol;
-  if (!normOk && w.phon && w.phon.length >= 2){
-    const hPhon = phonArCached(heard);
-    normOk = hPhon.length >= 2 && lev(hPhon, w.phon) <= tol;
-  }
-  const confidence = Math.max(0, Math.min(1,
-    (normOk ? 0.65 : Math.max(0, 0.65 - dist * 0.15)) +
-    (durationOk ? 0.35 : 0.10)
-  ));
-  return { ok: durationOk && normOk, confidence };
-}
+function getDeviceAdaptiveAudioContext(){ return {rmsRunning:false,hasSeg:false,samples:[],hasSignal:false}; }
 
 /* Provisional acoustic check threshold: 70%.
    <= 70% -> yellow + incorrect (warning / mistake entry).
    >  70% -> green + correct (no warning / mistake entry). */
 const TAJWEED_PROVISIONAL_PASS_PCT = 65;
-function checkTajweedAudioAlignment(w, heard){
-  const ctx = getDeviceAdaptiveAudioContext(w);
-  if (!ctx.hasSignal) return { available: false, confident: false, pct: null, ctx: ctx };
-  const mfa = heard ? verifyMFAAlignmentSync(w, w.audio, heard) : { ok: true, confidence: 0.75 };
-  const pct = Math.round(Math.max(0, Math.min(1, Number(mfa.confidence) || 0)) * 100);
-  if (heard && !mfa.ok){
-    const detail = 'ASR word and microphone segment timing aligned with low confidence (' +
-      pct + '%); acoustic check is provisional';
-    if (pct <= TAJWEED_PROVISIONAL_PASS_PCT){
-      markStrict1Warning(w, 'tajweed-alignment-low-confidence', detail);
-    } else if (w && w._tajweedWarns && w._tajweedWarns.has('tajweed-alignment-low-confidence')){
-      w._tajweedWarns.delete('tajweed-alignment-low-confidence');
-      for (let i = mistakes.length - 1; i >= 0; i--){
-        if (mistakes[i] && mistakes[i].tajweedType === 'tajweed-alignment-low-confidence' &&
-            mistakes[i].correct === w.raw.replace(TASHKEEL, '')){
-          const removed = mistakes.splice(i, 1)[0];
-          if (removed && removed._li && removed._li.remove) removed._li.remove();
-        }
-      }
-      /* Only restore green if nothing else is still warning on this word. */
-      const stillWarned = w._tajweedWarns && w._tajweedWarns.size > 0;
-      if (w.el && !w.el.classList.contains('error') && !stillWarned){
-        w.el.classList.remove('current', 'warned', 'corrected');
-        w.el.classList.add('correct');
-      }
-    }
-    return { available: true, confident: pct > TAJWEED_PROVISIONAL_PASS_PCT, pct: pct, ctx: ctx };
-  }
-  return { available: true, confident: mfa.ok, pct: pct, ctx: ctx };
-}
+function checkTajweedAudioAlignment(){ return {available:false,confident:false,pct:null,ctx:{rmsRunning:false,hasSeg:false,samples:[],hasSignal:false}}; }
 
-function checkQalqalah(w, heard){
-  if (!w || !w.tjRules || !w.tjRules.allRules) return true;
-  if (w.tjRules.allRules.indexOf('qalqalah') === -1) return true;
+function checkQalqalah(){ return true; }
 
-  /* Segment-based burst detection (preferred) */
-  if (w.audio && w.audio.durationMs >= 100 && rmsAnalyser.isRunning()){
-    const samples = rmsAnalyser.samplesIn(w.audio.start, w.audio.end);
-    if (samples && samples.length >= 6){
-      const floor = rmsAnalyser.minRms();
-      const burstThreshold = floor * 1.7;
-      let burstCount = 0, lastBurstT = -Infinity, prevRms = samples[0].rms, rising = false;
-      for (let i = 1; i < samples.length; i++){
-        const s = samples[i];
-        const rms = s.rms;
-        if (rms > burstThreshold && rms > prevRms * 1.25){ rising = true; }
-        else if (rising && rms < prevRms * 0.78){
-          if (s.t - lastBurstT > 80){ burstCount++; lastBurstT = s.t; }
-          rising = false;
-        }
-        prevRms = rms;
-      }
-      if (burstCount === 0){ markStrict1Warning(w, 'qalqalah-missing', 'no plosive bounce detected'); }
-      return true;
-    }
-  }
-
-  /* NEW: Text-only fallback when segment unavailable */
-  if (heard && w.norm){
-    const QALQALAH_LETTERS = '\u0642\u0637\u0628\u062C\u062F';
-    for (let i = 0; i < w.norm.length; i++){
-      const ch = w.norm[i];
-      if (QALQALAH_LETTERS.indexOf(ch) !== -1 && heard.indexOf(ch) === -1){
-        markStrict1Warning(w, 'qalqalah-letter-dropped',
-          'qalqalah letter ' + ch + ' missing from transcript');
-        break;
-      }
-    }
-  }
-  return true;
-}
-
-function checkIdghaamNoGhunnah(w, heard){
-  if (!w || !w.tjRules || !w.tjRules.hasIdghaamNoGhunnah) return true;
-  if (!w.audio || w.audio.durationMs < 100 || !rmsAnalyser.isRunning()) return true;
-  const vr = rmsAnalyser.vowelRun(w.audio.start, w.audio.end);
-  const T = getBaseMsPerLetter();
-  const limit = T !== null ? Math.round(T * 3.0) : 650;
-  if (vr.durationMs > limit){
-    markStrict1Warning(w, 'idghaam-no-ghunnah-nasalised',
-      'vowel-run ' + Math.round(vr.durationMs) + ' ms > ' + limit + ' ms (nasalisation suspected)');
-  }
-  return true;
-}
+function checkIdghaamNoGhunnah(){ return true; }
 
 /* Unified Ghunnah / Ikhfa / Idghaam-with-Ghunnah / Iqlab check.
-   RMS spectral verification when available; transcript fallback otherwise. */
-function checkAllNasalRules(w, heard, align){
-  if (!w || !w.tjRules || !STRICT_FEATURES.ghunnah()) return;
-  const rules = w.tjRules.allRules || [];
-  const nasalRules = ['ghunnah', 'ikhfa', 'idghaam_ghunnah', 'iqlab'].filter(r => rules.includes(r));
-  if (!nasalRules.length && w.tjRules.hasGhunnahContext){
-    nasalRules.push(w.tjRules.ghunnahType || 'ghunnah');
-  }
-  if (!nasalRules.length) return;
-
-  /* A low-confidence ASR↔audio pairing cannot safely support a nasal verdict.
-     Defer this word's acoustic check rather than grading a neighbouring word's RMS. */
-  if (align && align.available && !align.confident && w.audio) return;
-  const c = nasalContext(w, align);
-  const confident = !!(align && align.available && align.confident);
-
-  nasalRules.forEach(type => {
-    if (type === 'ikhfa'){ checkIkhfa(w, heard, align, c); return; }
-
-    const textOk = nasalTextOk(w, heard, type);
-    const required = ghunnahRequiredMs(type);
-
-    if (c.hasAcoustic){
-      if (!c.nasal && !textOk){
-        /* two independent signals agree: red once the speaker profile is warm */
-        tjFlag(w, 'ghunnah-' + type,
-          'neither spectrum nor transcript confirmed nasalisation for ' + type,
-          c.th.warm ? 'red' : 'yellow', align);
-      } else if (!c.nasal){
-        tjFlag(w, 'ghunnah-' + type,
-          'microphone spectrum did not clearly show nasal resonance; check by listening',
-          'yellow', align);
-      } else if (c.holdMs > 0 && c.holdMs < required){
-        const clearlyShort = c.holdMs < required * 0.5 && confident && c.th.warm;
-        tjFlag(w, 'ghunnah-length-' + type,
-          'estimated nasal hold ' + c.holdMs + ' ms < target ' + required +
-          ' ms (' + Math.round(GHUNNAH_HOLD_FACTOR * 100) + '% of voiced run, provisional phone-mic estimate)',
-          clearlyShort ? 'red' : 'yellow', align);
-      }
-      if (type === 'iqlab' && heard && heard.indexOf('م') === -1 && c.nasal){
-        tjFlag(w, 'ghunnah-asr',
-          'nasal resonance detected, but ASR did not transcribe م for Iqlab', 'yellow', align);
-      }
-    } else if (!textOk){
-      if (type === 'iqlab') tjFlag(w, 'ghunnah-iqlab',
-        'expected م (Iqlab) missing in transcript (transcript-only mode)', 'yellow', align);
-      else tjFlag(w, 'nasal-dropped',
-        'expected nasal consonant missing in transcript (transcript-only mode)', 'yellow', align);
-    }
-  });
-}
+   audio-level analysis spectral verification when available; transcript fallback otherwise. */
+function checkAllNasalRules(){ return true; }
 
 function strict1SilentOk(w, heard){
   if (!w || !w.tjRules || !w.tjRules.hasSilent) return true;
@@ -7134,7 +6569,7 @@ function markStrict1Warning(w, kind, detail){
 
 /* Hamzat al-Wasl (ٱ / ا) glottal-attack detection. When joined within an ayah it
    must be silent. Evidence: explicit hamza / audible Alif in ASR, and/or a
-   closure-dip + sharp burst in RMS at the word boundary. */
+   closure-dip + sharp burst in audio-level analysis at the word boundary. */
 function detectGlottalOnset(raw, targetRaw){
   const h = String(raw || '').normalize('NFKC')
     .replace(TASHKEEL, '')
@@ -7181,157 +6616,75 @@ function detectAcousticGlottalAttack(prevAudio, curAudio){
   return { spike: closure && sharp, gapMs: gapMs, closureSamples: quiet };
 }
 
-function checkHamzatWasl(w, idx, rawHeard){
-  if (!STRICT_FEATURES.hamWasl() || !w || !w.tjRules || !w.tjRules.hamWasl) return;
-  if (idx <= 0) return;
-  const prev = words[idx - 1];
-  if (!prev || prev.verse !== w.verse) return; /* ayah start: wasl is pronounced */
+function checkHamzatWasl(){ return true; }
 
-  const acoustic = detectAcousticGlottalAttack(prevWordAudio, w.audio);
-  if (acoustic.paused) return;                 /* reciter paused / restarted */
-
-  const lexical = detectGlottalOnset(rawHeard, w.raw);
-
-  if (lexical.detected && (acoustic.spike || acoustic.gapMs === null || acoustic.gapMs >= 35)){
-    const evidence = [lexical.reason];
-    if (acoustic.spike) evidence.push('glottal attack spike in RMS');
-    if (acoustic.gapMs !== null) evidence.push('boundary ' + Math.round(acoustic.gapMs) + ' ms');
-    const msg = 'Hamzat al-Wasl sounded instead of silent join — ' + evidence.join(', ');
-    if (acoustic.spike) markStrict1Warning(w, 'hamzat-al-wasl', msg + ' — provisional acoustic evidence');
-    else markStrict1Warning(w, 'hamzat-al-wasl', msg);
-  } else if (acoustic.spike && acoustic.gapMs !== null && acoustic.gapMs >= 45 && acoustic.gapMs <= 380){
-    markStrict1Warning(w, 'hamzat-al-wasl',
-      'glottal attack detected on Hamzat al-Wasl during connected recitation (boundary ' +
-      Math.round(acoustic.gapMs) + ' ms)');
+function checkTajweedPaceDuration(idx, estimatedMs){
+  const w = words[idx];
+  if (!w || !w.tjRules || !isFinite(estimatedMs)) return;
+  const rules = w.tjRules;
+  const hasMadd = !!rules.madd;
+  const hasNasalHold = !!(rules.hasGhunnahContext || rules.ghunnahType);
+  if (!hasMadd && !hasNasalHold){
+    recordTajweedPaceEstimate(estimatedMs, w);
+    return;
+  }
+  const pace = getTajweedPaceMsPerLetter();
+  if (pace === null) return; // calibrate from the reciter's ordinary words first
+  const letters = Math.max(1, String(w.norm || '').length);
+  const baseWordMs = pace * letters;
+  const next = words[idx + 1];
+  const isAyahFinal = !next || next.verse !== w.verse;
+  const toleranceMsFor = required => Math.max(100, required * 0.18);
+  if (hasMadd){
+    const extraMs = isAyahFinal ? END_OF_AYAH_MADD_MIN_MS : pace * (MADD_COUNTS[rules.madd] || 2);
+    const requiredMs = baseWordMs + extraMs;
+    if (estimatedMs + toleranceMsFor(requiredMs) < requiredMs){
+      markStrict1Warning(w, 'pace-duration-madd-' + rules.madd,
+        'Pace-based estimate: about ' + Math.round(estimatedMs) + ' ms; expected about ' + Math.round(requiredMs) + ' ms for Madd' + (isAyahFinal ? ' at the end of the ayah' : '') + ' (estimate only; ASR timing is approximate).');
+    }
+  }
+  if (hasNasalHold){
+    const extraMs = pace * GHUNNAH_HARAKAT * GHUNNAH_TOLERANCE;
+    const requiredMs = baseWordMs + extraMs;
+    const type = rules.ghunnahType || 'ghunnah';
+    const label = type === 'ikhfa' ? 'Ikhfa' : type === 'idghaam_ghunnah' ? 'Idghaam with ghunnah' : type === 'iqlab' ? 'Iqlab' : 'Ghunnah';
+    if (estimatedMs + toleranceMsFor(requiredMs) < requiredMs){
+      markStrict1Warning(w, 'pace-duration-ghunnah-' + type,
+        'Pace-based estimate: about ' + Math.round(estimatedMs) + ' ms; expected about ' + Math.round(requiredMs) + ' ms for ' + label + ' (estimate only; ASR timing is approximate).');
+    }
   }
 }
 
 function runStrict1Checks(idx, heard, opts){
   opts = opts || {};
-  if (followOnly) return;
-  if (!coachTajweedReady) return;
+  if(followOnly || !coachTajweedReady) return;
   const w = words[idx];
-  if (!w) return;
-  w._lastHeard = String(heard || '').replace(TASHKEEL, '');
-
-  /* ── FIX 6a — emphatic check on every commit path ── */
-  if (STRICT_FEATURES.emphatics() && heard && w.norm && heard !== w.norm){
-    const viol = emphaticViolation(heard, w.norm);
-    if (viol.length){
+  if(!w) return;
+  const recognized = String(heard || '').replace(TASHKEEL, '');
+  w._lastHeard = recognized;
+  if(!recognized || !w.norm) return;
+  if(STRICT_FEATURES.emphatics() && recognized !== w.norm){
+    const violations = emphaticViolation(recognized, w.norm);
+    if(violations.length){
+      const v = violations[0];
+      w._emphasisIssue = {expected:v.expected, heard:v.heard,
+        label:TAJWEED_ERROR_NAMES['emphatic-' + v.expected] || ('emphatic ' + v.expected)};
       w.el.classList.add('warned');
-      w._emphasisIssue = { expected: viol[0].expected, heard: viol[0].heard, label: TAJWEED_ERROR_NAMES['emphatic-' + viol[0].expected] || ('emphatic ' + viol[0].expected) };
-      if (!silentWarned){
-        silentWarned = true;
-        const label = TAJWEED_ERROR_NAMES['emphatic-' + viol[0].expected] || ('emphatic ' + viol[0].expected);
-        addFeedback('⚠️ <b>' + w.raw.replace(TASHKEEL, '') + '</b> — ' + label, false, true);
-      }
+      markStrict1Warning(w, 'emphatic-' + v.expected,
+        'ASR heard ' + v.heard + ' where ' + v.expected + ' was expected; transcript-only indication.');
     }
   }
-
-  const now = performance.now();
-  if (batchTimingCtx) batchTimingCtx.wordCount++;
-  const prevInSameBatch = (lastDirectCommitIdx >= 0) && (lastCommitBatchId === currentBatchId);
-
-  /* ── FIX 3 — segment-based timing (independent of adjacency) ── */
-  if (!opts.skipTiming && !prevInSameBatch){
-    const rmsAvailable = rmsAnalyser.isRunning() && rmsAnalyser.sampleCount() > 5 && rmsAnalyser.hasSignal();
-    const hasSeg = rmsAvailable && w.audio && w.audio.durationMs >= 40 &&
-      Number.isFinite(w.audio.start) && Number.isFinite(w.audio.end) && w.audio.end > w.audio.start;
-    const nextW = words[idx + 1];
-    const isEndOfAyah = !nextW || nextW.verse !== w.verse;
-
-    if (hasSeg && w.tjRules && w.tjRules.madd && STRICT_FEATURES.madd()){
-      const kind = w.tjRules.madd;
-      const T_mora = getBaseMsPerLetter();
-      const vr = rmsAnalyser.vowelRun(w.audio.start, w.audio.end);
-      const vowelMs = vr.durationMs;
-      /* End-of-ayah Madd is measured and finalized from this word's own
-         captured segment start/end; it does not wait for a following word.
-         The segment's vowel-run duration is the timed portion, with a 250ms minimum. */
-      const required = isEndOfAyah
-        ? END_OF_AYAH_MADD_MIN_MS
-        : (T_mora !== null ? Math.round(T_mora * (MADD_MIN_HARAKAT[kind] || 1.7))
-                            : (MADD_MIN_DELTA_MS[kind] || 0));
-      const minSegMs = w.norm.length * (T_mora !== null ? T_mora : 100) * 0.6;
-      /* Conservative acoustic-only red: require a sufficiently long, valid word segment.
-         Do not infer a Tajweed timing error from ASR word-to-word arrival latency. */
-      const segmentTrustworthy = w.audio.durationMs >= Math.max(80, minSegMs) &&
-        Number.isFinite(vowelMs) && vowelMs >= 0 && rmsAvailable && rmsAnalyser.hasSignal();
-      if (segmentTrustworthy && !strict1MaddOk(w, vowelMs, required)){
-        const tag = 'madd-' + kind + (isEndOfAyah ? '-end' : '');
-        markStrict1Error(w, tag, 'vowel-run ' + Math.round(vowelMs) + ' ms < ' + Math.round(required) + ' ms' +
-          (T_mora !== null ? ' (T=' + Math.round(T_mora) + 'ms/mora)' : ''));
-      }
-    }
-
-    /* Nasal length (60% of the voiced run) is judged once, in checkAllNasalRules. */
-
-    /* Pace sampling — adjacency + segment required (unchanged behaviour) */
-    if (opts.timingReliable && hasSeg && lastDirectCommitIdx >= 0 && idx === lastDirectCommitIdx + 1){
-      const isMadd = !!(w.tjRules && w.tjRules.madd);
-      const sampleMs = rmsAnalyser.vowelRun(w.audio.start, w.audio.end).durationMs;
-      if (!isMadd && sampleMs > 0) recordPaceSample(sampleMs, Math.max(1, w.norm.length));
-    }
+  /* Pace-based duration estimates are Tajweed-only. They use ASR event timing
+     and a rolling per-letter baseline from ordinary words; no audio capture. */
+  if (opts.allowPaceTiming && isFinite(opts.estimatedDurationMs)){
+    checkTajweedPaceDuration(idx, opts.estimatedDurationMs);
   }
-
-  /* ── Delta-based fallback (only when segment unavailable, adjacency required) ── */
-  if (!opts.skipTiming && !prevInSameBatch && lastDirectCommitIdx >= 0 && idx === lastDirectCommitIdx + 1){
-    const rmsAvailable = rmsAnalyser.isRunning() && rmsAnalyser.sampleCount() > 5 && rmsAnalyser.hasSignal();
-    const hasSeg = rmsAvailable && w.audio && w.audio.durationMs >= 40;
-    if (!hasSeg){
-      const asrMs = now - lastDirectCommitAt;
-      if (w.tjRules && w.tjRules.madd && STRICT_FEATURES.madd()){
-        const required = maddRequiredMs(w.tjRules.madd);
-        if (asrMs < required){
-          markStrict1Warning(w, 'madd-' + w.tjRules.madd + '-timing', 'ASR arrival interval is not reliable vowel timing (' + Math.round(asrMs) + ' ms vs ' + Math.round(required) + ' ms)');
-        }
-      }
-      if (w.tjRules && w.tjRules.hasGhunnahContext && STRICT_FEATURES.ghunnah()){
-        const gType = w.tjRules.ghunnahType || 'ghunnah';
-        const required = ghunnahRequiredMs(gType);
-        if (asrMs < required){
-          markStrict1Warning(w, 'ghunnah-length-' + gType, 'ASR arrival interval is not reliable nasal timing (' + Math.round(asrMs) + ' ms vs ' + Math.round(required) + ' ms)');
-        }
-      }
-    }
-  }
-
-  if (prevInSameBatch && batchTimingCtx && lastDirectCommitIdx >= 0 && idx === lastDirectCommitIdx + 1){
-    const prevW = words[lastDirectCommitIdx];
-    const curW  = words[idx];
-    if (prevW && curW && prevW.verse === curW.verse && prevW.tjRules){
-      if (prevW.tjRules.madd && STRICT_FEATURES.madd()){
-        const req = maddRequiredMs(prevW.tjRules.madd);
-        if (req > 0){ batchTimingCtx.cumulativeRequired += req; batchTimingCtx.contributions.push({ idx: lastDirectCommitIdx, rule: 'madd', need: req }); }
-      }
-      if (prevW.tjRules.hasGhunnahContext && STRICT_FEATURES.ghunnah()){
-        const gType = prevW.tjRules.ghunnahType || 'ghunnah';
-        const req = ghunnahRequiredMs(gType);
-        if (req > 0){ batchTimingCtx.cumulativeRequired += req; batchTimingCtx.contributions.push({ idx: lastDirectCommitIdx, rule: 'ghunnah', need: req }); }
-      }
-    }
-  }
-
-  const _needsAlign = !!(w.tjRules && (w.tjRules.madd || w.tjRules.hamWasl ||
-    w.tjRules.hasGhunnahContext || (w.tjRules.allRules && w.tjRules.allRules.length)));
-  const align = _needsAlign ? checkTajweedAudioAlignment(w, heard)
-                            : { available: false, confident: false, pct: null, ctx: getDeviceAdaptiveAudioContext(w) };
-  updateSpeakerNasalProfile(w, align.ctx);
-  checkAllNasalRules(w, heard, align);
-  if (STRICT_FEATURES.laam()) checkLaamShamsiyyah(w);
-  checkHamzatWasl(w, idx, opts.skipTiming ? '' : opts.rawHeard);
-  /* Silent-letter checks and extra-syllable checks are disabled in Tajweed mode. */
-  checkQalqalah(w, heard);
-  checkIdghaamNoGhunnah(w, heard);
-  checkExtraSyllable(w, align);
-
-  prevWordAudio = w.audio || prevWordAudio;
-
-  if (opts.breakChain){
-    lastDirectCommitIdx = -1; lastDirectCommitAt = 0; lastCommitBatchId = -1; prevWordAudio = null;
-  } else {
-    lastDirectCommitIdx = idx; lastDirectCommitAt = now; lastCommitBatchId = currentBatchId;
-  }
+  /* ASR can verify text/letter substitutions. Duration feedback below is an
+     ASR-event pace estimate, not an acoustic measurement. */
+  lastDirectCommitIdx = idx;
+  lastDirectCommitAt = performance.now();
+  lastCommitBatchId = currentBatchId;
+  prevWordAudio = null;
 }
 function distributeMergedHeard(heard, wordsArr, startIdx, count){
   const out = new Array(count).fill('');
@@ -7446,7 +6799,7 @@ function noteFollowWrongToken(){
   cancelFollowPinTimer();
 }
 
-function isFollowMFAMatch(w, heard, hPhon, hPhonLoose) {
+function isFollowPhoneticMatch(w, heard, hPhon, hPhonLoose) {
   if (!w || !heard) return false;
   if (heard === w.norm) return true;
   const la = heard.length, lb = w.norm.length;
@@ -7548,6 +6901,7 @@ async function processSpeechQueue() {
 
 async function runSpeechResultProcessing(snap) {
   if (!snap || fsPaused || micPaused || !wantMic) return;
+  beginTajweedAsrEvent();
   lastResultAt = performance.now();
   sessionHadResult = true;
   MIC_DIAG.asrResultCount++;
@@ -7924,20 +7278,6 @@ function isAcousticWordShapeMatch(w, seg) {
   return true;
 }
 
-async function runMFAInference(w, seg, heard) {
-  if (!wantMic) return false;   // never run alignment after Stop / background
-  if (!seg || !w || !heard) return false;
-  const T = getBaseMsPerLetter();
-  const expectedMs = Math.max(60, w.norm.length * (T || 110));
-  const ratio = seg.durationMs / expectedMs;
-  const durationOk = ratio > 0.35 && ratio < 2.80;
-  const L = Math.max(heard.length, w.norm.length);
-  const tol = (w.norm.length === 3) ? 0 : (toleranceFor(L) + 1);
-  const normOk = heard === w.norm || lev(heard, w.norm) <= tol;
-  const hPhon = phonArCached(heard);
-  const phonOk = w.phon.length >= 2 && hPhon.length >= 2 && lev(hPhon, w.phon) <= tol;
-  return durationOk && (normOk || phonOk);
-}
 
 function gradeFollowFast(tokens, startIdx){
   const start = startIdx || 0;
@@ -8066,8 +7406,8 @@ function gradeFollowFast(tokens, startIdx){
     }
     if (jumped){ used++; continue; }
 
-    /* 5. MFA phonetic */
-    if (isFollowMFAMatch(w, heard, hPhon, hPhonLoose)){
+    /* 5. ASR phonetic matching */
+    if (isFollowPhoneticMatch(w, heard, hPhon, hPhonLoose)){
       commitCorrect(ptr, null);
       advancePast(1);
       noteFollowProgress();
@@ -8116,8 +7456,10 @@ async function gradeFull(tokens, startIdx){
   let used = 0;
   const outerBatchCtx = batchTimingCtx;
   batchTimingCtx = { startTime: lastDirectCommitAt, cumulativeRequired: 0, contributions: [], wordCount: 0 };
+  const tajweedPaceBatch = takeTajweedAsrBatchTiming(tokens, start);
   try{
     for(let ti = start; ti < tokens.length; ti++){
+      const estimatedWordDurationMs = nextTajweedEstimatedWordMs(tajweedPaceBatch);
       const rawTok = tokens[ti];
       const heard  = normArCached(rawTok);
       if(!heard){ used++; continue; }
@@ -8130,7 +7472,7 @@ async function gradeFull(tokens, startIdx){
         if (mqW && mqW.isMuqattaat) {
           const mr = tryMuqattaatProgress(heard, hPhon, hPhonLoose, mqW);
           if (mr === 'complete') {
-            const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
+            const seg = null;
             commitCorrect(ptr, seg);
             lastDirectCommitIdx = -1; lastDirectCommitAt = 0; lastCommitBatchId = -1; prevWordAudio = null;
             advancePast(1);
@@ -8164,7 +7506,7 @@ async function gradeFull(tokens, startIdx){
         }
         if(priorIdx >= 0){
           const prior = words[priorIdx];
-          const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
+          const seg = null;
           commitCorrect(priorIdx, seg);
           runStrict1Checks(priorIdx, heard, { timingReliable: false, skipTiming: true, rawHeard: rawTok });
           pendingHeard.length = 0;
@@ -8175,9 +7517,9 @@ async function gradeFull(tokens, startIdx){
 
       if(matchesCurrent){
         /* FIX 6b — emphatic check now runs inside runStrict1Checks; removed duplicate here */
-        const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
+        const seg = null;
         commitCorrect(ptr, seg);
-        runStrict1Checks(ptr, heard, { timingReliable: true, rawHeard: rawTok });
+        runStrict1Checks(ptr, heard, { timingReliable: false, allowPaceTiming: true, estimatedDurationMs: estimatedWordDurationMs, rawHeard: rawTok });
         advancePast(1);
         pendingHeard.length = 0; consecutiveReds = 0;
         noteFollowProgress();
@@ -8186,7 +7528,7 @@ async function gradeFull(tokens, startIdx){
 
       if(trySplitTokenMatch(heard, rawTok)){
         const combined = normArCached(pendingHeard.join('') + rawTok);
-        const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
+        const seg = null;
         commitCorrect(ptr, seg);
         runStrict1Checks(ptr, combined, { timingReliable: false, rawHeard: rawTok });
         advancePast(1);
@@ -8198,7 +7540,7 @@ async function gradeFull(tokens, startIdx){
       /* ══════ FIX 2 — distribute merged transcript/segment, run checks on every merged word ══════ */
       const mergedN = tryMergedTokenMatch(heard, hPhon, null);
       if(mergedN > 0){
-        const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
+        const seg = null;
         commitManyCorrect(ptr, ptr + mergedN, seg);
         const heardSlices = distributeMergedHeard(heard, words, ptr, mergedN);
         const segSlices   = splitSegmentByWords(seg, words, ptr, mergedN);
@@ -8215,20 +7557,10 @@ async function gradeFull(tokens, startIdx){
         used++; continue;
       }
 
-      const seg = rmsAnalyser.isRunning() ? rmsAnalyser.segmentEndingBefore(performance.now()) : null;
-      if (await runMFAInference(words[ptr], seg, heard)) {
-        commitCorrect(ptr, seg);
-        runStrict1Checks(ptr, heard, { timingReliable: false, rawHeard: rawTok });
-        advancePast(1);
-        pendingHeard.length = 0;
-        noteFollowProgress();
-        consecutiveReds = 0;
-        used++; continue;
-      }
-
+      const seg = null;
       const _wRms = words[ptr];
       const _needsVowelRun = !followOnly && _wRms.tjRules && (_wRms.tjRules.madd || _wRms.tjRules.hasGhunnahContext);
-      if (_needsVowelRun && seg && isAcousticWordShapeMatch(_wRms, seg)) {
+      if (false && _needsVowelRun && seg && isAcousticWordShapeMatch(_wRms, seg)) {
         commitCorrect(ptr, seg);
         runStrict1Checks(ptr, heard, { timingReliable: false, rawHeard: rawTok });
         advancePast(1);
@@ -8248,7 +7580,7 @@ async function gradeFull(tokens, startIdx){
       {
         const curW = words[ptr];
         if(curW && isPlausiblePronunciationAttempt(heard, hPhon, curW)){
-          const voiced = seg && seg.durationMs > 40 && rmsAnalyser.voiceDurationMs(seg.start, seg.end) > 20;
+          const voiced = true;
           if(voiced){
             commitCorrect(ptr, seg);
             if(!followOnly){ runStrict1Checks(ptr, heard, { timingReliable: false, skipTiming: true, rawHeard: rawTok }); }
@@ -8375,6 +7707,8 @@ function resetPace(){
   advanceTimes = []; currentPaceWPS = 0; adaptiveSilenceMs = 10000; pendingJumpTarget = -1;
 }
 
+
+
 function setStatus(label, state, hint){
   if(!statusLabel) return;
   statusLabel.textContent = label;
@@ -8396,47 +7730,17 @@ function contextLabel(){
 async function refreshPermissionState(){
   if(navigator.permissions && navigator.permissions.query){
     try{
-      const p = await navigator.permissions.query({name:'microphone'});
+      const p = await Promise.reject(new Error('ASR-managed microphone'));
       micPermission = p.state;
       p.onchange = () => { micPermission = p.state; };
       return p.state;
     }catch(e){}
   }
-  const saved = localStorage.getItem('micPermission');
+  const saved = 'unknown';
   micPermission = saved || 'unknown';
   return saved || 'unknown';
 }
-async function promptForMic(){
-  if(micRequestInFlight) return false;
-  if(micPermission === 'granted'){ await ensureMicStream(); return true; }
-  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-    micPermission = 'denied'; addFeedback('⚠️ This browser does not support microphone access.', true); return false;
-  }
-  micRequestInFlight = true; micPermission = 'busy'; setStatus('Requesting microphone…', 'loading');
-  const timeout = new Promise(res => setTimeout(() => res('timeout'), 20000));
-  const attempt = ensureMicStream().then(s => s ? 'ok' : 'error');
-  const result = await Promise.race([attempt, timeout]);
-  micRequestInFlight = false;
-  if(result === 'ok'){
-    localStorage.setItem('micPermission','granted'); micPermission = 'granted';
-    setStatus('Microphone ready', 'idle', 'Tap Start reciting');
-    addFeedback('✅ Microphone ready. Tap <b>Start reciting</b> when you are.');
-    await new Promise(r => setTimeout(r, 250)); return true;
-  }
-  if(result === 'timeout'){
-    micPermission = 'ask'; setStatus('Ready', 'idle', 'Tap the mic button again');
-    addFeedback('⚠️ Permission prompt did not respond. Tap the 🎙️ button again and choose <b>Allow</b>.', true); return false;
-  }
-  const name = lastMicError && lastMicError.name ? lastMicError.name : 'Error';
-  micPermission = 'denied'; localStorage.setItem('micPermission','denied');
-  let msg;
-  if(name === 'NotAllowedError' || name === 'SecurityError'){
-    msg = IS_IOS ? 'Microphone is blocked. On iPhone: Settings app → Safari → Microphone → Allow, then reopen this page.' : 'Microphone is blocked. Tap the 🔒 in the address bar → Permissions → allow Microphone, then reload.';
-  } else if(name === 'NotFoundError' || name === 'DevicesNotFoundError'){ msg = 'No microphone was found on this device.'; }
-  else if(name === 'NotReadableError' || name === 'TrackStartError'){ msg = 'The microphone is already being used by another app. Close it and try again.'; }
-  else { msg = 'Could not access the microphone (' + name + ').'; }
-  setStatus('Microphone blocked', 'error'); addFeedback('⚠️ ' + msg, true); showPermissionHelp(msg); return false;
-}
+async function promptForMic(){ return true; }
 function showPermissionHelp(msg){
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
@@ -8623,7 +7927,7 @@ window.addEventListener('resize', schedulePositionAudioOverlay);
 window.addEventListener('orientationchange', schedulePositionAudioOverlay);
 
 /* ── Hard-shutdown bookkeeping ───────────────────────────────
-   micEpoch   : bumped by every releaseMicStream(). A getUserMedia()
+   micEpoch   : bumped by every releaseMicStream(). A separate audio capture()
                 that resolves AFTER a release is stopped immediately.
    micSession : bumped by every stop / hard shutdown. startReciting()
                 aborts if it changed while it was awaiting.          */
@@ -8632,52 +7936,9 @@ let micSession = 0;
 const _micTestClosers = new Set();
 let _ctxSuspendedByUs = false;
 
-async function ensureMicStream(){
-  if(micStream){
-    const live = micStream.getAudioTracks().some(t => t.readyState === 'live');
-    if(live){
-      try{ micStream.getAudioTracks().forEach(t => { t.enabled = true; }); }catch(_){}
-      if(!rmsAnalyser.isRunning()){
-        const ok = rmsAnalyser.start(micStream);
-        if(!ok && !_rmsUnavailableNotified){
-          _rmsUnavailableNotified = true;
-          notifyRmsUnavailable();
-        }
-      }
-      return micStream;
-    }
-  }
-  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
-  try{
-    lastMicError = null;
-    const _epoch = micEpoch;
-    const s = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true }
-    });
-    if(_epoch !== micEpoch){
-      // Stop / background / mode change happened while the permission
-      // prompt or device was opening — never leave this stream live.
-      try{ s.getTracks().forEach(t => t.stop()); }catch(_){}
-      return null;
-    }
-    micStream = s;
-    attachMicTrackListeners(s);
-    const rmsOk = rmsAnalyser.start(s);
-    if(!rmsOk && !_rmsUnavailableNotified){
-      _rmsUnavailableNotified = true;
-      notifyRmsUnavailable();
-    }
-    return s;
-  }catch(e){ lastMicError = e; micStream = null; rmsAnalyser.stop(); return null; }
-}
-function muteMicStream(){ if(micStream){ try{ micStream.getAudioTracks().forEach(t => { t.enabled = false; }); }catch(e){} } rmsAnalyser.stop(); }
-function releaseMicStream(){
-  micEpoch++;
-  detachMicTrackListeners();
-  if(micTrackMutedTimer){ clearTimeout(micTrackMutedTimer); micTrackMutedTimer = null; }
-  rmsAnalyser.stop();
-  if(micStream){ try{ micStream.getTracks().forEach(t => t.stop()); }catch(e){} micStream = null; }
-}
+async function ensureMicStream(){ return null; }
+function muteMicStream(){}
+function releaseMicStream(){ micEpoch++; micStream = null; }
 function resetMicDiagState(){
   MIC_DIAG.startedAt = 0;
   MIC_DIAG.rmsPeak = 0;
@@ -8688,61 +7949,9 @@ function resetMicDiagState(){
   MIC_DIAG.fallbackCheckDone = false;
   micDiagSoftToastShown = false;
 }
-function attachMicTrackListeners(stream){
-  detachMicTrackListeners();
-  if(!stream) return;
-  try{
-    const tracks = stream.getAudioTracks();
-    for(const t of tracks){
-      const onMute   = () => handleMicTrackIssue('muted');
-      const onUnmute = () => { if(micTrackMutedTimer){ clearTimeout(micTrackMutedTimer); micTrackMutedTimer = null; } };
-      const onEnded  = () => handleMicTrackIssue('ended');
-      t.addEventListener('mute', onMute);
-      t.addEventListener('unmute', onUnmute);
-      t.addEventListener('ended', onEnded);
-      micTrackListeners.push({ track: t, onMute, onUnmute, onEnded });
-    }
-  }catch(_){}
-}
-function detachMicTrackListeners(){
-  for(const l of micTrackListeners){
-    try{ l.track.removeEventListener('mute', l.onMute); }catch(_){}
-    try{ l.track.removeEventListener('unmute', l.onUnmute); }catch(_){}
-    try{ l.track.removeEventListener('ended', l.onEnded); }catch(_){}
-  }
-  micTrackListeners = [];
-}
-function handleMicTrackIssue(kind){
-  if(!wantMic) return;
-  if(kind === 'muted'){
-    if(micTrackMutedTimer) clearTimeout(micTrackMutedTimer);
-    micTrackMutedTimer = setTimeout(() => {
-      micTrackMutedTimer = null;
-      if(!wantMic) return;
-      const t = micStream && micStream.getAudioTracks()[0];
-      if(t && t.muted) reportMicProblem('track-muted');
-    }, 1500);
-    return;
-  }
-  if(kind === 'ended'){
-    (async () => {
-      const s = await ensureMicStream().catch(() => null);
-      if(!wantMic){ releaseMicStream(); return; }
-      if(s){
-        showToast('🔄 Microphone reconnected.', 2600);
-        micDiagnosedWorking = false;
-        startMicDiagnostic();
-        if(!recRunning && !speechStarting && speechRecognition){
-          try{ speechStarting = true; speechRecognition.start(); }
-          catch(e){ speechStarting = false; }
-        }
-      } else {
-        reportMicProblem('reacquire-failed');
-      }
-    })();
-    return;
-  }
-}
+function attachMicTrackListeners(){}
+function detachMicTrackListeners(){}
+function handleMicTrackIssue(){}
 function checkMicTrackHealth(){
   if(!micStream) return;
   const tracks = micStream.getAudioTracks();
@@ -8769,17 +7978,8 @@ function retrySpeechWithoutPhrases(){
     return true;
   }catch(e){ return false; }
 }
-function startMicDiagnostic(){
-  if(micDiagnosedWorking) return;   // already verified — never re-run
-  stopMicDiagnostic();
-  resetMicDiagState();
-  MIC_DIAG.startedAt = performance.now();
-  MIC_DIAG.rmsSupported = !followOnly && rmsAnalyser.isRunning();
-  micDiagTimer = setInterval(micDiagTick, MIC_DIAG_TICK_MS);
-}
-function stopMicDiagnostic(){
-  if(micDiagTimer){ clearInterval(micDiagTimer); micDiagTimer = null; }
-}
+function startMicDiagnostic(){}
+function stopMicDiagnostic(){}
 function markMicVerified(){
   if(micDiagnosedWorking) return;
   micDiagnosedWorking = true;
@@ -8800,7 +8000,7 @@ function micDiagTick(){
   // ── Layer 1 (Tajweed only): track health ──
   if(!followOnly) checkMicTrackHealth();
 
-  // ── Layer 2 (Tajweed only): RMS silence detection ──
+  // ── Layer 2 (Tajweed only): audio-level analysis silence detection ──
   if(!followOnly && MIC_DIAG.rmsSupported){
     const samples = rmsAnalyser.samplesIn(MIC_DIAG.startedAt, now);
     if(samples.length){
@@ -8836,7 +8036,7 @@ function micDiagTick(){
     }
 
     if(followOnly){
-      // Follow mode can't verify RMS — treat as ASR-dead with combined guidance
+      // Follow mode can't verify audio-level analysis — treat as ASR-dead with combined guidance
       reportMicProblem('asr-dead');
     } else if(MIC_DIAG.rmsVoiceWindows >= 3){
       reportMicProblem('asr-dead');
@@ -8893,7 +8093,7 @@ function getMicProblemConfig(kind){
       steps: '1. Check that the microphone isn\'t muted.<br>2. Close any other app using the mic.<br>3. Check your internet connection.<br>4. Tap <b>🎤 Run microphone test</b> below.'
     }
   };
-  // Follow-mode variant for asr-dead: we can't verify RMS, so be honest
+  // Follow-mode variant for asr-dead: we can't verify audio-level analysis, so be honest
   if(kind === 'asr-dead' && followOnly){
     return {
       icon: '📡',
@@ -8938,195 +8138,17 @@ function reportMicProblem(kind){
     if(wantMic) stopReciting();
     setTimeout(() => { if(!wantMic) startReciting(); }, 300);
   });
-  bg.querySelector('#micProbTest').addEventListener('click', () => { close(); openMicTestModal(); });
+  const micProbTest = bg.querySelector('#micProbTest'); if(micProbTest) micProbTest.remove();
 }
-async function openMicTestModal(){
-  // Avoid competing with an active recognizer
-  const wasReciting = wantMic;
-  if(wasReciting){ try{ stopReciting(true); }catch(_){} }
-  stopMicDiagnostic();
-  const bg = document.createElement('div');
-  bg.className = 'modal-bg';
-  bg.innerHTML =
-    '<div class="modal">' +
-      '<div class="grabber"></div>' +
-      '<h2>🎤 Microphone test</h2>' +
-      '<p>Speak normally for a few seconds — you\'ll see your voice level and the words recognised.</p>' +
-      '<div id="micTestStatus">' +
-        '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span style="color:var(--muted)">Permission</span><b id="mtPerm">—</b></div>' +
-        '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span style="color:var(--muted)">Microphone</span><b id="mtDev">—</b></div>' +
-        '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><span style="color:var(--muted)">Audio track</span><b id="mtTrack">—</b></div>' +
-        '<div style="padding:10px 0;border-bottom:1px solid var(--line)">' +
-          '<div style="display:flex;justify-content:space-between;margin-bottom:6px"><span style="color:var(--muted)">Picking sound</span><b id="mtPeak">—</b></div>' +
-          '<div style="height:12px;background:#0b101b;border-radius:99px;overflow:hidden;border:1px solid var(--line)"><div id="mtBar" style="height:100%;width:0;background:linear-gradient(90deg,#4f8cff,#2fd07a);transition:width .1s"></div></div>' +
-        '</div>' +
-        '<div style="padding:10px 0"><span style="color:var(--muted)">Speech heard</span><br><span id="mtTranscript" style="font-family:Amiri,serif;font-size:1.1rem;color:var(--text);direction:rtl;display:block;margin-top:6px;min-height:2em">⏳ waiting…</span></div>' +
-      '</div>' +
-      '<div id="mtDiag" style="margin-top:10px;padding:10px;background:rgba(79,140,255,.08);border-radius:10px;font-size:.82rem;line-height:1.5;color:var(--muted)">Starting test…</div>' +
-      '<div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">' +
-        '<button class="primary" id="mtRetry" type="button">🔄 Try again</button>' +
-        '<button class="ghost" id="mtCopy" type="button">📋 Copy diagnostic</button>' +
-        '<button class="ghost" id="mtClose" type="button">Close</button>' +
-      '</div>' +
-    '</div>';
-  document.body.appendChild(bg);
-
-  const permEl = bg.querySelector('#mtPerm');
-  const devEl = bg.querySelector('#mtDev');
-  const trackEl = bg.querySelector('#mtTrack');
-  const peakEl = bg.querySelector('#mtPeak');
-  const barEl = bg.querySelector('#mtBar');
-  const transcriptEl = bg.querySelector('#mtTranscript');
-  const diagEl = bg.querySelector('#mtDiag');
-
-  let cleanup = () => {};
-  let stream = null;
-  let barTimer = null;
-  let testRecog = null;
-  let diagTimer1 = null, diagTimer2 = null;
-  let heardSomething = false;
-  let testRms = null;
-
-  let _mtClosed = false;
-  const close = () => { _mtClosed = true; _micTestClosers.delete(close); try{ cleanup(); }catch(_){} bg.remove(); };
-  _micTestClosers.add(close);
-  bg.addEventListener('click', e => { if(e.target === bg) close(); });
-  bg.querySelector('#mtClose').addEventListener('click', close);
-  bg.querySelector('#mtRetry').addEventListener('click', () => { close(); setTimeout(() => openMicTestModal(), 100); });
-  bg.querySelector('#mtCopy').addEventListener('click', () => {
-    const t = stream && stream.getAudioTracks()[0];
-    const payload = {
-      ua: navigator.userAgent,
-      platform: navigator.platform,
-      standalone: detectStandalone(),
-      permission: micPermission,
-      stream: stream ? 'active' : 'none',
-      track: t ? {
-        readyState: t.readyState,
-        muted: t.muted,
-        enabled: t.enabled,
-        settings: (t.getSettings ? t.getSettings() : {})
-      } : null,
-      rmsPeak: MIC_DIAG.rmsPeak,
-      rmsVoiceWindows: MIC_DIAG.rmsVoiceWindows,
-      asrResults: MIC_DIAG.asrResultCount,
-      speechSupported: SPEECH_SUPPORTED,
-      heardSomething,
-      lastTranscript: transcriptEl.textContent
-    };
-    const txt = JSON.stringify(payload, null, 2);
-    if(navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(txt).then(() => showToast('📋 Diagnostic copied.')).catch(() => showToast('⚠️ Could not copy.'));
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = txt; document.body.appendChild(ta); ta.select();
-      try{ document.execCommand('copy'); showToast('📋 Diagnostic copied.'); }
-      catch(_){ showToast('⚠️ Could not copy.'); }
-      ta.remove();
-    }
-  });
-
-  try{ await refreshPermissionState(); }catch(_){}
-  permEl.textContent = micPermission === 'granted' ? '✅ ' + micPermission : '⚠️ ' + micPermission;
-  devEl.textContent = '⏳ acquiring';
-  trackEl.textContent = '—';
-
-  try{
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if(_mtClosed){ try{ stream.getTracks().forEach(tr => tr.stop()); }catch(_){} stream = null; return; }
-    const t = stream.getAudioTracks()[0];
-    devEl.textContent = '✅ ' + (t.label || 'Audio input');
-    const trackState = t.readyState + (t.muted ? ' · 🔇 muted' : ' · 🔊 live');
-    trackEl.innerHTML = (t.muted || t.readyState !== 'live') ? '⚠️ ' + trackState : '✅ ' + trackState;
-
-    try{
-      const shared = window.__sharedAudioCtx;
-      const ctx = (shared && shared.state === 'running') ? shared : new (window.AudioContext || window.webkitAudioContext)();
-      const src = ctx.createMediaStreamSource(stream);
-      const an = ctx.createAnalyser();
-      an.fftSize = 1024; an.smoothingTimeConstant = 0.3;
-      src.connect(an);
-      const buf = new Float32Array(an.fftSize);
-      testRms = { ctx, src, an, buf, owns: ctx !== shared };
-    }catch(e){ console.warn('[MicTest] RMS failed:', e); }
-
-    barTimer = setInterval(() => {
-      if(!testRms){ barEl.style.width = '0%'; peakEl.textContent = '— (no analyser)'; return; }
-      testRms.an.getFloatTimeDomainData(testRms.buf);
-      let sum = 0; for(let i = 0; i < testRms.buf.length; i++) sum += testRms.buf[i] * testRms.buf[i];
-      const rms = Math.sqrt(sum / testRms.buf.length);
-      const pct = Math.min(100, Math.round(rms * 800));
-      barEl.style.width = pct + '%';
-      peakEl.textContent = pct + '%';
-      if(rms > 0.02) heardSomething = true;
-    }, 100);
-
-    if(SPEECH_SUPPORTED){
-      try{
-        testRecog = new SpeechRecognitionCtor();
-        testRecog.lang = 'ar-SA';
-        testRecog.continuous = true;
-        testRecog.interimResults = true;
-        testRecog.onresult = (ev) => {
-          let txt = '';
-          for(let i = ev.resultIndex; i < ev.results.length; i++) txt += (ev.results[i][0].transcript || '') + ' ';
-          if(txt.trim()) transcriptEl.textContent = txt.trim();
-        };
-        testRecog.onerror = (ev) => { transcriptEl.textContent = '⚠️ ' + (ev.error || 'error'); };
-        testRecog.start();
-      }catch(e){
-        transcriptEl.textContent = '⚠️ ' + (e.message || 'Could not start recogniser');
-      }
-    } else {
-      transcriptEl.textContent = '⚠️ Speech recognition not available in this browser';
-    }
-
-    diagTimer1 = setTimeout(() => {
-      if(!heardSomething && testRms){
-        diagEl.innerHTML = '🤫 <b>Microphone is not hearing any sound.</b><br>Speak loudly into the phone\'s bottom microphone, or check that no case or finger is covering it.';
-        diagEl.style.color = 'var(--warn)';
-      } else if(!testRms){
-        diagEl.innerHTML = '⚠️ <b>Acoustic test unavailable.</b> Watch the "Speech heard" line below — if it stays empty after you speak, the issue is with the microphone or speech service.';
-      }
-    }, 3000);
-
-    diagTimer2 = setTimeout(() => {
-      if(!heardSomething && transcriptEl.textContent === '⏳ waiting…'){
-        diagEl.innerHTML = '🚫 <b>No speech detected after 8 seconds.</b><br>Check your microphone permission and your internet connection.';
-        diagEl.style.color = 'var(--bad)';
-      } else if(heardSomething && transcriptEl.textContent === '⏳ waiting…'){
-        diagEl.innerHTML = '📡 <b>The microphone is working, but no words were recognised.</b><br>This is a speech service issue — check your internet connection, or install the Google app / Google Chrome.';
-        diagEl.style.color = 'var(--warn)';
-      } else if(transcriptEl.textContent !== '⏳ waiting…'){
-        diagEl.innerHTML = '✅ <b>Microphone and speech recognition are working.</b><br>You\'re ready to recite.';
-        diagEl.style.color = 'var(--good)';
-      }
-    }, 8000);
-
-    cleanup = () => {
-      if(barTimer){ clearInterval(barTimer); barTimer = null; }
-      if(diagTimer1){ clearTimeout(diagTimer1); diagTimer1 = null; }
-      if(diagTimer2){ clearTimeout(diagTimer2); diagTimer2 = null; }
-      if(testRms){
-        try{ testRms.src.disconnect(); testRms.an.disconnect(); if(testRms.owns) testRms.ctx.close(); }catch(_){}
-        testRms = null;
-      }
-      if(testRecog){ try{ testRecog.abort(); }catch(_){} testRecog = null; }
-      if(stream){ try{ stream.getTracks().forEach(tr => tr.stop()); }catch(_){} stream = null; }
-    };
-  }catch(e){
-    devEl.textContent = '❌ ' + (e.message || 'Failed');
-    trackEl.textContent = '—';
-    diagEl.innerHTML = '⚠️ <b>Could not acquire microphone.</b><br>' + escapeHtml(e.message || e.name || 'Unknown error') + '<br>Check permissions in your browser settings.';
-    diagEl.style.color = 'var(--bad)';
-  }
+function openMicTestModal(){
+  showToast('Speech recognition uses the browser microphone directly. This app no longer opens a separate audio stream.', 5000);
 }
 
 /* ── Microphone diagnostic ───────────────────────────────────
    4-layer detection:
      Layer 1 — track health (500 ms polling + onmute/onended events)
-     Layer 2 — RMS silence detection (4 s soft toast, 8 s hard modal)
-     Layer 3 — ASR death detection (8 s, when RMS shows speech)
+     Layer 2 — audio-level analysis silence detection (4 s soft toast, 8 s hard modal)
+     Layer 3 — ASR death detection (8 s, when audio-level analysis shows speech)
      Layer 4 — 12 s fallback (only if nothing earlier fired)
 
    In Follow mode, `releaseMicStream()` runs in startReciting, so
@@ -9137,7 +8159,7 @@ async function openMicTestModal(){
    micDiagnosedWorking = true and stops the diagnostic for the
    remainder of the page session. Subsequent Start Reciting calls
    bail out of startMicDiagnostic immediately — no more
-   getUserMedia re-calls on every mic start. */
+   audio-stream re-calls on every mic start. */
 
 
 
@@ -9217,46 +8239,9 @@ function setRecitationMode(modeName){
     removeTajweedColorsFromCoach();
     updateTajweedStatusChip();
   } else {
-    addFeedback('🎵 <b>Tajweed</b> mode — strict, rule-aware. Tajweed colours are shown; mispronunciations and rule violations are marked red.', false, true);
+    addFeedback('🎵 <b>Tajweed</b> mode — ASR-only text checks. Acoustic Tajweed qualities are not measured.', false, true);
     applyTajweedColorsToCoach();
-    if(wantMic && !rmsAnalyser.isRunning()){
-      const wasRunning = recRunning;
-      if(wasRunning){ try{ speechRecognition && speechRecognition.stop(); }catch(_){} }
-
-      const restartRecognizer = () => {
-        if(wasRunning && wantMic && !fsPaused && !micPaused){
-          try{ speechStarting = true; speechRecognition && speechRecognition.start(); }
-          catch(_){ speechStarting = false; }
-        }
-      };
-
-      ensureMicStream().then(s => {
-        if(s){
-          coachTajweedMicFailed = false;
-          updateTajweedStatusChip();
-          if(!rmsAnalyser.isRunning() && !_rmsUnavailableNotified){
-            _rmsUnavailableNotified = true;
-            notifyRmsUnavailable();
-          }
-        } else {
-          const nm = lastMicError && lastMicError.name ? lastMicError.name : '';
-          if(nm === 'NotAllowedError' || nm === 'NotFoundError' ||
-             nm === 'DevicesNotFoundError' || nm === 'SecurityError'){
-            markTajweedMicFailed();
-          } else {
-            coachTajweedMicFailed = false;
-            updateTajweedStatusChip();
-          }
-        }
-        restartRecognizer();
-      }).catch(() => {
-        coachTajweedMicFailed = false;
-        updateTajweedStatusChip();
-        restartRecognizer();
-      });
-    } else {
-      updateTajweedStatusChip();
-    }
+    updateTajweedStatusChip();
   }
   updatingMutex = false;
 }
@@ -9612,6 +8597,7 @@ function resetProgress(fullReset){
     mistakesList.innerHTML = ''; mistakesPanel.hidden = true; mistakeCountBadge.textContent = '0';
     resetPace();
     resetPaceSamples();
+    if (!followOnly) resetTajweedPaceEstimate();
   }
   lastCurrentEl = null; longPressTriggered = false; hudPending = false;
   words.forEach(w=>{ w.el.className='w'; w.audio = null; w._tajweedErrs = null; w._tajweedWarns = null; w._lastHeard = ''; w._emphasisIssue = null; w.muqattaatCursor = 0; w._muqStuckCount = 0; });
@@ -9634,6 +8620,7 @@ function jumpToWordAndListen(idx){
   pageEl.querySelectorAll('.ayah').forEach(a => a.classList.remove('done','playing'));
   mistakesList.innerHTML = ''; mistakesPanel.hidden = true; mistakeCountBadge.textContent = '0';
   resetPace();
+  if (!followOnly) resetTajweedPaceEstimate();
   ptr = idx;
   updateCurrent(); updateHUD(); applyFollowOnlyUI(); applyHideTextUI(); scrollCurrentIntoView(true); scheduleSaveProgress();
   if(wantMic){ pendingJumpTarget = -1; setStatus('Listening', 'listening', contextLabel()); addFeedback('🎯 Jumped — listening from here.', false, true); }
@@ -9744,44 +8731,11 @@ async function startReciting(){
   if(!SPEECH_SUPPORTED){ addFeedback('⚠️ Browser speech recognition is not available here. Try <b>Chrome</b>, <b>Edge</b> or <b>Safari</b> on a device with internet.', true); setStatus('Speech not supported', 'error'); return; }
   if(!navigator.onLine){ speechServiceNotified = false; notifySpeechServiceUnreachable(); return; }
 
-    if(followOnly){
-    releaseMicStream();
-  } else {
-    if(micPermission !== 'granted'){
-      const ok = await promptForMic();
-      if(_myTok !== micSession){ releaseMicStream(); return; }
-      if(!ok){
-        coachTajweedMicFailed = true;
-        updateTajweedStatusChip();
-        return;
-      }
+    if(!followOnly && mode === 'surah' && !coachTajweedReady && !coachTajweedDegraded){
+      addFeedback('🎨 Tajweed annotations are still loading — ASR recitation will start now.', false, true);
     }
-    if(mode === 'surah' && !coachTajweedReady && !coachTajweedDegraded){
-      addFeedback('🎨 Tajweed rules are still loading — recitation will start now; rule checks will activate once ready.', false, true);
-    }
-    const _tajStream = await ensureMicStream();
-    if(_myTok !== micSession){ releaseMicStream(); return; }
-    if(!_tajStream){
-      const nm = lastMicError && lastMicError.name ? lastMicError.name : '';
-      if(nm === 'NotAllowedError' || nm === 'NotFoundError' ||
-         nm === 'DevicesNotFoundError' || nm === 'SecurityError'){
-        coachTajweedMicFailed = true;
-        updateTajweedStatusChip();
-      } else {
-        coachTajweedMicFailed = false;
-        updateTajweedStatusChip();
-      }
-    } else {
-      coachTajweedMicFailed = false;
-      updateTajweedStatusChip();
-      if(!rmsAnalyser.isRunning() && !_rmsUnavailableNotified){
-        _rmsUnavailableNotified = true;
-        notifyRmsUnavailable();
-      }
-    }
-  }
+    updateTajweedStatusChip();
   
-
   if(finished) resetProgress(true);
   fsPaused = false; micPaused = false; wantMic = true; speechFatalError = false; speechServiceNotified = false;
   _phrasesRetryDone = false;
@@ -9799,17 +8753,10 @@ async function startReciting(){
     if(speechStarting){}
     else { try{ speechStarting = true; speechRecognition.start(); }catch(e){ speechStarting = false; if(!e || e.name !== 'InvalidStateError') throw e; } }
     recRunning = true; lastResultAt = performance.now(); sessionHadResult = false;
-    if(!followOnly) startMicDiagnostic(); armSpeechKeepalive();
+    armSpeechKeepalive();
     setStatus('Listening', 'listening', contextLabel());
     addFeedback('🎧 Listening — recite from anywhere in the page or surah.');
-    // Inform the user when acoustic rules are unavailable
-    if (!followOnly && !rmsAnalyser.isRunning() && !_rmsUnavailableNotified){
-      _rmsUnavailableNotified = true;
-      addFeedback(
-        'ℹ️ <b>Audio waveform analysis is unavailable.</b> ASR word alignment can continue, but waveform-dependent checks for Madd duration, Ghunnah resonance, Ikhfa, Idgham, Iqlab, Qalqalah echo, Laam Shamsiyyah and Hamzat al-Wasl cannot be verified reliably. The app will not label these acoustic checks as passed.',
-        false, true
-      );
-    }
+    if(!followOnly) updateTajweedStatusChip();
     updateFsMicBtn(); syncFsButtons();
   }catch(e){
     console.error('[Speech] start failed:', e);
@@ -9834,7 +8781,7 @@ function abortCoachSpeechRecognition(){
 
 function stopReciting(silent){
   micSession++;
-  _acousticMode = null; _acousticMissStreak = 0;
+
   if(wantMic && !suppressProgressSave) saveProgressNow();
 
   // Set the shutdown flags FIRST. Every asynchronous restart path checks these.
@@ -9858,7 +8805,7 @@ function stopReciting(silent){
   lastCommitBatchId = -1;
   prevWordAudio = null;
 
-  // Stop every track, not merely mute it, and disconnect the RMS graph.
+  // Stop every track, not merely mute it, and disconnect the audio-level analysis graph.
   releaseMicStream();
   releaseWakeLock();
   // Nothing is playing: release the Web Audio session too (iOS keeps the
@@ -9885,7 +8832,7 @@ function resumeMic(){
     }
     recRunning = true; speechFatalError = false;
     lastResultAt = performance.now();
-    if(!followOnly) startMicDiagnostic(); armSpeechKeepalive();
+    armSpeechKeepalive();
     try{ speechStarting = true; speechRecognition && speechRecognition.start(); }
     catch(e){ speechStarting = false; if(!e || e.name !== 'InvalidStateError') console.warn('[Speech] resume failed:', e); }
     setStatus('Listening', 'listening', contextLabel());
@@ -9909,8 +8856,8 @@ function resumeSharedAudio(){
   });
 }
 /* One call that guarantees every microphone-related activity is off:
-   ASR (coach, Hifz, mic test), RMS analyser, getUserMedia tracks,
-   MFA / speech queue, diagnostics, keep-alive timers, wake lock and
+   ASR (coach and Hifz),
+   speech queue, diagnostics, keep-alive timers, wake lock and
    the Web Audio session. Used when the app is minimised, hidden,
    frozen or closed. */
 function hardShutdownAudio(){
@@ -13293,7 +12240,7 @@ btnBackHome.addEventListener('click', () => { if(readerFullscreen) exitReaderFul
   if(homeMenuInstall) homeMenuInstall.addEventListener('click', () => { closeMenu(); handleInstallMenuTap(); });
   if(homeMenuNotify) homeMenuNotify.addEventListener('click', () => { closeMenu(); enableNotifications(); });
   const homeMenuMicTest = document.getElementById('homeMenuMicTest');
-  if(homeMenuMicTest) homeMenuMicTest.addEventListener('click', () => { closeMenu(); openMicTestModal(); });
+  if(homeMenuMicTest) homeMenuMicTest.remove();
   if(homeMenuShare) homeMenuShare.addEventListener('click', () => { closeMenu(); shareApp(); });
   if(homeMenuQr)    homeMenuQr.addEventListener('click',    () => { closeMenu(); openQrScreen(); });
   if(homeMenuFeedback) homeMenuFeedback.addEventListener('click', () => { closeMenu(); openFeedbackModal(); });
@@ -13418,15 +12365,8 @@ function openCopyrightModal(){
   chip.addEventListener('click', (e) => {
     e.stopPropagation();
     if(followOnly) return;
-    if(coachTajweedMicFailed){ showTajweedMicFailedModal(); }
-    else if(coachTajweedDegraded){ showToast('⚠️ Tajweed annotations could not be fully aligned — some rule checks may be disabled. Check your connection, then switch surah or reload.', 5000); }
-    else if(coachTajweedReady){
-      if(!isRmsSupported() || (wantMic && !rmsAnalyser.isRunning())){
-        showToast('ℹ️ Tajweed rules are active in transcript-only mode — acoustic analysis (RMS) is unavailable in this browser.', 5000);
-      } else {
-        showToast('✓ Tajweed rules active: madd length, ghunnah length & letters, qalqalah, silent letters.', 4200);
-      }
-    }
+    if(coachTajweedDegraded){ showToast('⚠️ Some Quranic Tajweed annotations are unavailable. Check your connection, then reload.', 5000); }
+    else if(coachTajweedReady){ showToast('✓ ASR-only checks active. Madd and nasal-hold duration use approximate pace-based estimates; acoustic qualities are not measured.', 5000); }
     else { showToast('⏳ Fetching Tajweed annotations from Quran.com…', 3000); }
   });
 })();
@@ -13618,9 +12558,9 @@ function openCoachInfoModal(){
     '<div class="feature"><h3><span class="fnum">3</span> 🎵 Tajweed mode (error feedback)</h3><ul>' +
       '<li><b>Tajweed</b> highlights mispronunciations as you recite, so you can practise and improve.</li>' +
       '<li>On a mispronounced word the coach <b>marks the word red</b>, then <b>keeps following</b> the reciter.</li>' +
-      '<li><b>What it checks:</b> Madd (prolongation), Ghunnah, Ikhfa, Idghaam, Iqlab, Qalqalah, Laam Shamsiyyah, Hamzat al-Wasl, emphatic letters and silent letters.</li>' +
-      '<li><b>Yellow warnings:</b> where the app is less sure, it shows a yellow warning instead of red. Ikhfa is always shown this way. A warning that is later confirmed turns red.</li>' +
-      '<li><b>Rule-ready chip:</b> shows whether the rule checks are ready — <b>● Loading rules…</b> · <b>● Rules ready</b> · <b>● Rules unavailable</b> · <b>● Rules not ready</b>.</li>' +
+      '<li><b>ASR can check:</b> recognised word order and certain letter substitutions, including emphatic-letter contrasts where speech recognition distinguishes them. Madd and nasal-hold duration use a pace-based estimate from ASR result timing; this is approximate, not an acoustic measurement. Qalqalah echo and other sound qualities are not verified.</li>' +
+      '<li><b>ASR-only limitation:</b> feedback is based on recognised text and letter matches. Madd and Ghunnah/Ikhfa duration may receive approximate pace-based timing feedback after the speaker pace is calibrated. Nasal resonance, echo/bounce, and glottal sound qualities are not measured or graded.</li>' +
+      '<li><b>Status chip:</b> shows when Quranic annotations are loaded and ASR-only text checks are active.</li>' +
       '<li style="color:var(--warn);font-weight:600;margin-top:8px">⚠️ <b>Guidance only:</b> Tajweed mode is <b>not certified or authoritative</b>. It is a practice aid, not a verdict on whether your recitation is correct. Background noise, your microphone and speech recognition can cause missed or wrong flags. Always have your recitation checked by a qualified teacher.</li>' +
     '</ul></div>' +
     '<div class="feature"><h3><span class="fnum">4</span> 🙈 Hide text &amp; Reveal text</h3><ul>' +
