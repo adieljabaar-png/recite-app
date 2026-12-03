@@ -5889,7 +5889,7 @@ function showTajweedMicFailedModal(){ updateTajweedStatusChip(); }
 const MADD_MIN_DELTA_MS = { normal: 170, permissible: 360, obligatory: 360, necessary: 570 };
 const MADD_MIN_HARAKAT  = { normal: 1.6, permissible: 3.4, obligatory: 3.4, necessary: 5.2 };
 const MADD_MAX_HARAKAT  = { normal: 2.3, permissible: 5.4, obligatory: 5.4, necessary: 6.5 };
-const END_OF_AYAH_MADD_MIN_MS = 250;
+const END_OF_AYAH_MADD_MIN_MS = 450;
 const MADD_COUNTS                = { normal: 2, permissible: 4, obligatory: 4, necessary: 6 };
 const PACE_WINDOW_MS             = 90000;
 const PACE_MIN_SAMPLES           = 6;
@@ -5988,10 +5988,10 @@ function maddRequiredMs(kind){
   const T_mora = getBaseMsPerLetter();
   if (T_mora !== null){
     const mult = MADD_MIN_HARAKAT[kind] || MADD_MIN_HARAKAT.normal;
-    return Math.round(T_mora * mult);
+    return Math.round(T_mora * mult) + 200;
   }
   const base = MADD_MIN_DELTA_MS[kind] || 0;
-  return Math.round(base * paceScale());
+  return Math.round(base * paceScale()) + 200;
 }
 function maddMaxMs(kind){
   const T_mora = getBaseMsPerLetter();
@@ -6637,7 +6637,7 @@ function checkTajweedPaceDuration(idx, estimatedMs){
   const toleranceMsFor = required => Math.max(100, required * 0.18);
   if (hasMadd){
     const extraMs = isAyahFinal ? END_OF_AYAH_MADD_MIN_MS : pace * (MADD_COUNTS[rules.madd] || 2);
-    const requiredMs = baseWordMs + extraMs;
+    const requiredMs = baseWordMs + extraMs + 200;
     if (estimatedMs + toleranceMsFor(requiredMs) < requiredMs){
       markStrict1Warning(w, 'pace-duration-madd-' + rules.madd,
         'Pace-based estimate: about ' + Math.round(estimatedMs) + ' ms; expected about ' + Math.round(requiredMs) + ' ms for Madd' + (isAyahFinal ? ' at the end of the ayah' : '') + ' (estimate only; ASR timing is approximate).');
