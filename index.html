@@ -6230,8 +6230,8 @@ function showTajweedMicFailedModal(){
 
 
 
-const MADD_MIN_DELTA_MS = { normal: 180, permissible: 380, obligatory: 380, necessary: 600 };
-const MADD_MIN_HARAKAT  = { normal: 1.7, permissible: 3.6, obligatory: 3.6, necessary: 5.5 };
+const MADD_MIN_DELTA_MS = { normal: 170, permissible: 360, obligatory: 360, necessary: 570 };
+const MADD_MIN_HARAKAT  = { normal: 1.6, permissible: 3.4, obligatory: 3.4, necessary: 5.2 };
 const MADD_MAX_HARAKAT  = { normal: 2.3, permissible: 5.4, obligatory: 5.4, necessary: 6.5 };
 const END_OF_AYAH_MADD_MIN_MS = 250;
 const MADD_COUNTS                = { normal: 2, permissible: 4, obligatory: 4, necessary: 6 };
@@ -6288,16 +6288,16 @@ function maddMaxMs(kind){
    The nasal HOLD is estimated as 60% of the longest voiced run, and the
    same 60% is used by every length check (previously 0.60 in
    runStrict1Checks but 0.65 in checkIkhfa and checkAllNasalRules). */
-const GHUNNAH_HOLD_FACTOR     = 0.60;
+const GHUNNAH_HOLD_FACTOR     = 0.57;
 const GHUNNAH_HARAKAT         = 2;
-const GHUNNAH_TOLERANCE       = 0.80;   /* accept >= 80% of 2 harakat */
-const GHUNNAH_MS_FLOOR        = 200;
+const GHUNNAH_TOLERANCE       = 0.75;   /* slightly tolerant: accept >= 75% of 2 harakat */
+const GHUNNAH_MS_FLOOR        = 190;
 const GHUNNAH_MS_CEIL         = 700;
 const GHUNNAH_DEFAULT_MORA_MS = 110;    /* used until the speaker's pace is known */
 
 /* Per-speaker nasal baseline, learned from the speaker's own non-nasal words. */
 const SPEAKER_NASAL_KEY  = 'qc.ghunnahProfile';
-const NASAL_DEFAULT      = { dom: 0.32, frac: 0.40 };
+const NASAL_DEFAULT      = { dom: 0.32, frac: 0.35 };
 const NASAL_WARM_MIN     = 8;           /* baseline words needed before tuning */
 const NASAL_DOM_MARGIN   = 0.08;
 const NASAL_DOM_MIN      = 0.24;
@@ -6770,7 +6770,7 @@ function verifyMFAAlignmentSync(w, seg, heard){
 /* Provisional acoustic check threshold: 70%.
    <= 70% -> yellow + incorrect (warning / mistake entry).
    >  70% -> green + correct (no warning / mistake entry). */
-const TAJWEED_PROVISIONAL_PASS_PCT = 70;
+const TAJWEED_PROVISIONAL_PASS_PCT = 65;
 function checkTajweedAudioAlignment(w, heard){
   const ctx = getDeviceAdaptiveAudioContext(w);
   if (!ctx.hasSignal) return { available: false, confident: false, pct: null, ctx: ctx };
@@ -6811,13 +6811,13 @@ function checkQalqalah(w, heard){
     const samples = rmsAnalyser.samplesIn(w.audio.start, w.audio.end);
     if (samples && samples.length >= 6){
       const floor = rmsAnalyser.minRms();
-      const burstThreshold = floor * 1.8;
+      const burstThreshold = floor * 1.7;
       let burstCount = 0, lastBurstT = -Infinity, prevRms = samples[0].rms, rising = false;
       for (let i = 1; i < samples.length; i++){
         const s = samples[i];
         const rms = s.rms;
-        if (rms > burstThreshold && rms > prevRms * 1.3){ rising = true; }
-        else if (rising && rms < prevRms * 0.75){
+        if (rms > burstThreshold && rms > prevRms * 1.25){ rising = true; }
+        else if (rising && rms < prevRms * 0.78){
           if (s.t - lastBurstT > 80){ burstCount++; lastBurstT = s.t; }
           rising = false;
         }
@@ -6848,7 +6848,7 @@ function checkIdghaamNoGhunnah(w, heard){
   if (!w.audio || w.audio.durationMs < 100 || !rmsAnalyser.isRunning()) return true;
   const vr = rmsAnalyser.vowelRun(w.audio.start, w.audio.end);
   const T = getBaseMsPerLetter();
-  const limit = T !== null ? Math.round(T * 2.8) : 600;
+  const limit = T !== null ? Math.round(T * 3.0) : 650;
   if (vr.durationMs > limit){
     markStrict1Warning(w, 'idghaam-no-ghunnah-nasalised',
       'vowel-run ' + Math.round(vr.durationMs) + ' ms > ' + limit + ' ms (nasalisation suspected)');
@@ -7069,6 +7069,7 @@ function markTajweedIssue(w, kind, detail, severity){
     idx: mistakeCounter++,
     correct: w.raw.replace(TASHKEEL, ''),
     heard: detail,
+    heardAsr: w._lastHeard || '',
     verse: w.verse,
     kind: 'tajweed-' + kind,
     tajweedType: kind,
@@ -7185,12 +7186,14 @@ function runStrict1Checks(idx, heard, opts){
   if (!coachTajweedReady) return;
   const w = words[idx];
   if (!w) return;
+  w._lastHeard = String(heard || '').replace(TASHKEEL, '');
 
   /* ── FIX 6a — emphatic check on every commit path ── */
   if (STRICT_FEATURES.emphatics() && heard && w.norm && heard !== w.norm){
     const viol = emphaticViolation(heard, w.norm);
     if (viol.length){
       w.el.classList.add('warned');
+      w._emphasisIssue = { expected: viol[0].expected, heard: viol[0].heard, label: TAJWEED_ERROR_NAMES['emphatic-' + viol[0].expected] || ('emphatic ' + viol[0].expected) };
       if (!silentWarned){
         silentWarned = true;
         const label = TAJWEED_ERROR_NAMES['emphatic-' + viol[0].expected] || ('emphatic ' + viol[0].expected);
@@ -9552,7 +9555,7 @@ function resetProgress(fullReset){
     resetPaceSamples();
   }
   lastCurrentEl = null; longPressTriggered = false; hudPending = false;
-  words.forEach(w=>{ w.el.className='w'; w.audio = null; w._tajweedErrs = null; w._tajweedWarns = null; w.muqattaatCursor = 0; w._muqStuckCount = 0; });
+  words.forEach(w=>{ w.el.className='w'; w.audio = null; w._tajweedErrs = null; w._tajweedWarns = null; w._lastHeard = ''; w._emphasisIssue = null; w.muqattaatCursor = 0; w._muqStuckCount = 0; });
   _tajweedWarnThrottle.clear();
   pageEl.querySelectorAll('.ayah').forEach(a=>a.classList.remove('done','playing'));
   document.body.classList.remove('listen-mode');
@@ -9567,7 +9570,7 @@ function jumpToWordAndListen(idx){
   errors = 0; mistakes = []; mistakeCounter = 0; completedVerses = new Set(); recReset();
   lastDirectCommitIdx = -1; lastDirectCommitAt = 0; lastCommitBatchId = -1; silentWarned = false;
   prevWordAudio = null;
-  words.forEach(w => { w.el.classList.remove('correct','error','skipped','corrected','model','current','located','warned'); w._tajweedErrs = null; w._tajweedWarns = null; w.muqattaatCursor = 0; w._muqStuckCount = 0; });
+  words.forEach(w => { w.el.classList.remove('correct','error','skipped','corrected','model','current','located','warned'); w._tajweedErrs = null; w._tajweedWarns = null; w._lastHeard = ''; w._emphasisIssue = null; w.muqattaatCursor = 0; w._muqStuckCount = 0; });
   _tajweedWarnThrottle.clear();
   pageEl.querySelectorAll('.ayah').forEach(a => a.classList.remove('done','playing'));
   mistakesList.innerHTML = ''; mistakesPanel.hidden = true; mistakeCountBadge.textContent = '0';
@@ -9623,10 +9626,34 @@ function installWordDelegates(){
     const idx = parseInt(target.dataset.idx, 10);
     if(!Number.isFinite(idx)) return;
     const w = words[idx];
-    if(!w || !w.tjRules || !w.tjRules.allRules || !w.tjRules.allRules.length) return;
+    if(!w) return;
+    const wordText = w.raw.replace(TASHKEEL, '');
+    const related = mistakes.filter(m => m && m.verse === w.verse && m.correct === wordText && (m.tajweedType || m.kind === 'misread'));
+    const details = [];
+    if(w._emphasisIssue){
+      const ei = w._emphasisIssue;
+      details.push('<b>Emphasis check:</b> expected ' + escapeHtml(ei.expected) + ', ASR heard ' + escapeHtml(ei.heard) + '. ' + escapeHtml(ei.label));
+    }
+    related.forEach(m => {
+      const heardText = m.heardAsr || (m.kind === 'misread' ? m.heard : '');
+      let line = '<b>' + escapeHtml(m.tajweedName || (m.kind === 'misread' ? 'Word recognition' : 'Tajweed check')) + ':</b> ';
+      if(heardText) line += 'heard <span class="ar">' + escapeHtml(heardText) + '</span>; ';
+      line += 'expected <span class="ar">' + escapeHtml(wordText) + '</span>. ';
+      if(m.tajweedType) line += escapeHtml(m.heard || m.tajweedExplanation || 'Check the pronunciation');
+      else if(heardText){
+        const hn = normArCached(heardText), wn = normArCached(wordText);
+        line += 'Difference: ' + lev(hn, wn) + ' character edit' + (lev(hn, wn) === 1 ? '' : 's') + '.';
+      }
+      details.push(line);
+    });
+    if(details.length){
+      showToast('<b>' + escapeHtml(wordText) + '</b><br>' + details.join('<br>'), 9000);
+      return;
+    }
+    if(!w.tjRules || !w.tjRules.allRules || !w.tjRules.allRules.length) return;
     const tip = buildRuleTooltip(w.tjRules.allRules, ' · ');
     if(!tip) return;
-    showToast('🎵 <b>' + escapeHtml(w.raw.replace(TASHKEEL, '')) + '</b><br>' + escapeHtml(tip), 5000);
+    showToast('🎵 <b>' + escapeHtml(wordText) + '</b><br>' + escapeHtml(tip), 5000);
   });
   if(IS_TOUCH){
     pageEl.addEventListener('touchstart', e => { if(e.touches.length !== 1) return; const idx = wordIdxFromEvent(e); if(idx < 0) return; const span = e.target.closest('.w'); beginWordPress(span, idx, e.touches[0].clientX, e.touches[0].clientY); }, {passive: true});
