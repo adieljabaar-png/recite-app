@@ -1819,6 +1819,11 @@ body.light-mode .tajweed-notice .tj-rule{
 .pr-bell.off{background:rgba(255,90,106,.10);border-color:var(--bad);color:var(--bad);}
 .prayer-note{text-align:center;font-size:.68rem;color:var(--muted);padding:0.7576rem 0.5051rem 0.2525rem;line-height:1.55;}
 .prayer-note a{color:var(--accent);text-decoration:none;font-weight:700;}
+.prayer-notify-btn{display:flex;align-items:center;justify-content:flex-start;gap:0.6313rem;width:100%;margin:0.7576rem 0 0;padding:0.7576rem 1.0101rem;background:linear-gradient(180deg,var(--panel-2),var(--panel));border:1px solid var(--line);border-radius:1.1364rem;color:var(--text);text-align:left;font-family:inherit;font-weight:600;font-size:.88rem;cursor:pointer;height:auto;-webkit-appearance:none;box-shadow:0 8px 22px rgba(0,0,0,.28);transition:background .15s, border-color .15s;}
+.prayer-notify-btn:hover{border-color:rgba(79,140,255,.45)}
+.prayer-notify-btn:active{background:rgba(79,140,255,.14)}
+.prayer-notify-btn .hmi-ico{font-size:1rem;width:2.1465rem;height:2.1465rem;border-radius:0.6313rem;background:rgba(79,140,255,.12);border:1px solid rgba(79,140,255,.28);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+.prayer-notify-btn > span:not(.hmi-ico){flex:1;text-align:left;}
 .prayer-settings-modal{max-width:520px;}
 .ps-tabs{display:flex;gap:0.3157rem;margin:0.7576rem 0 0.8838rem;background:rgba(0,0,0,.18);padding:0.2525rem;border-radius:0.7576rem;border:1px solid var(--line);overflow-x:auto;scrollbar-width:none;}
 .ps-tabs::-webkit-scrollbar{display:none}
@@ -3104,8 +3109,11 @@ body.light-mode .share-arabic{color:#1a2233;}
     <span class="pdr-item pdr-time" id="pdrTime">17:33</span>
   </div>
   <ul class="prayer-list" id="prayerList"><li class="prayer-row"><span class="pr-name">Set your location to see prayer times</span><span class="pr-time">--:--</span></li></ul>
+  <button class="prayer-notify-btn" id="prayerEnableNotifyBtn" type="button">
+    <span class="hmi-ico">🔔</span><span>Enable prayer notifications</span>
+  </button>
   <div class="prayer-note" id="prayerNote">
-    Tap the bell next to any prayer to toggle its alarm on / off.<br><br>To receive live Athaan alerts on your device even if the app is closed, please enable notifications in the menu tab on the homepage. (In the device app settings, the browser and Recite notifications must be enabled!)
+    Tap the bell next to any prayer to toggle its alarm on / off.
   </div>
 </div>
 <div class="app screen" id="screenCoach" hidden="">
@@ -12648,6 +12656,10 @@ function initNotificationsOnOpen(){
 }
 window.addEventListener('load', () => setTimeout(initNotificationsOnOpen, 2500));
 window.addEventListener('online', reconnectPushQuietly);
+(function wirePrayerNotifyBtn(){
+  const btn = document.getElementById('prayerEnableNotifyBtn');
+  if(btn) btn.addEventListener('click', () => { enableNotifications(); });
+})();
 hijriCard.addEventListener('click', () => openCalendarModal());
 micButton.addEventListener('click', async () => {
   if(wantMic){ stopReciting(); return; }
